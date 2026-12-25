@@ -115,7 +115,7 @@ function sendMine(renderer, game, bytes, mining) {
 }
 
 function play(renderer, game, bytes, report, speaker) {
-  const controls = new Controls(canvas, speaker);
+  const controls = new Controls(canvas, speaker, $('stick'));
   setUpButtons(controls, speaker);
   const pace = new Pace();
   let running = true, last = performance.now(), frames = 0, statsAt = last, work = 0, slowest = 0, shown = 0;
@@ -176,7 +176,7 @@ function setUpButtons(controls, speaker) {
   addEventListener('keydown', e => { if (e.code === 'KeyM' && !e.repeat && !e.metaKey && !e.ctrlKey) { speaker.switch('music'); show(); } });
   show();
   $('switches').hidden = false;
-  if (matchMedia('(any-pointer: coarse)').matches) $('buttons').hidden = false;
+  if (matchMedia('(any-pointer: coarse)').matches) $('buttons').hidden = $('stick').hidden = false;
   for (const b of $('buttons').children) {
     b.addEventListener('pointerdown', e => { e.preventDefault(); b.setPointerCapture(e.pointerId); controls.button(b.dataset.does, true); });
     for (const kind of ['pointerup', 'pointercancel']) b.addEventListener(kind, () => controls.button(b.dataset.does, false));

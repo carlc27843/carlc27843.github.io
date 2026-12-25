@@ -28,10 +28,13 @@
   #silent { position: fixed; left: 50%; bottom: 5.5%; transform: translate(-50%, 50%); font-size: 18px; font-weight: 600; pointer-events: none; text-shadow: 0 1px 3px #301850, 0 0 8px #301850; }
   #loading.failed img { opacity: 0.3; }
   #loading.failed #sign { bottom: 50%; font-size: 24px; max-width: min(28em, 92vw); -webkit-user-select: text; user-select: text; }
-  .waiting #stats, .waiting #switches, .waiting #buttons { visibility: hidden; }
+  .waiting #stats, .waiting #switches, .waiting #buttons, .waiting #stick { visibility: hidden; }
   #stats { position: fixed; left: calc(12px + env(safe-area-inset-left)); top: calc(10px + env(safe-area-inset-top)); font-size: 13px; line-height: 1.5; font-variant-numeric: tabular-nums; white-space: pre-wrap; pointer-events: none; text-shadow: 0 1px 3px #301850, 0 0 8px #301850; }
   #buttons { position: fixed; right: calc(28px + env(safe-area-inset-right)); bottom: calc(36px + env(safe-area-inset-bottom)); display: grid; grid-template-columns: 88px 88px; gap: 18px; }
   #buttons button { width: 88px; height: 88px; border: 0; border-radius: 44px; background: rgb(115 77 153 / 0.55); color: #fff; font: 600 20px system-ui, sans-serif; touch-action: none; -webkit-user-select: none; user-select: none; }
+  /* The canvas under it takes the touches: see controls.js. */
+  #stick { --size: clamp(120px, 22vmin, 160px); position: fixed; left: calc(28px + env(safe-area-inset-left)); bottom: calc(36px + env(safe-area-inset-bottom)); width: var(--size); height: var(--size); box-sizing: border-box; border: 3px solid rgb(255 255 255 / 0.45); border-radius: 50%; background: rgb(115 77 153 / 0.35); pointer-events: none; }
+  #knob { position: absolute; inset: 27%; border-radius: 50%; background: rgb(255 255 255 / 0.6); box-shadow: 0 2px 8px rgb(48 24 80 / 0.5); }
   #switches { position: fixed; right: calc(12px + env(safe-area-inset-right)); top: calc(10px + env(safe-area-inset-top)); display: flex; gap: 6px; }
   #switches button { border: 0; border-radius: 14px; padding: 6px 12px; background: rgb(115 77 153 / 0.55); color: #fff; font: 13px system-ui, sans-serif; }
   #switches button[aria-pressed=false] { opacity: 0.55; text-decoration: line-through; }
@@ -46,6 +49,7 @@
   <button data-what="sounds">Sounds</button>
   <button data-what="vibration">Vibration</button>
 </div>
+<div id="stick" hidden><div id="knob"></div></div>
 <div id="buttons" hidden>
   <button data-does="honk">Roll Snow</button>
   <button data-does="gather" id="snow">Snow</button>

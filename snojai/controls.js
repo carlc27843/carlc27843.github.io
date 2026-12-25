@@ -13,6 +13,8 @@ function shape(v) {
 // Turns the view while the cursor is held near its edge.
 const edgeTurn = v => Math.sign(v) * clamp((Math.abs(v) - 0.72) / 0.28, 0, 1);
 
+const kReach = 0.34; // how far the knob of the on-screen stick goes from the middle, in widths of its circle
+
 const kButtons = { jump: ['Space'], tube: ['KeyE'], honk: ['KeyQ'], gather: ['KeyR'], toss: ['KeyF'] };
 const kUsed = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ...Object.values(kButtons).flat()]);
 
@@ -20,8 +22,9 @@ export class Controls {
   armed = false;  // he has snowballs. Told by the game once per frame
   mining = false; // in the mine the mouse looks round, and its button swings the pickaxe. Told by the game too
 
-  constructor(canvas, speaker) {
+  constructor(canvas, speaker, circle) {
     this.canvas = canvas;
+    this.circle = circle; // the on-screen stick, with its knob inside
     this.speaker = speaker;
     this.releaseAll();
     this.padWas = {};
@@ -55,7 +58,7 @@ export class Controls {
     this.pressed = {};                 // jump, tube and honk since the last frame
     this.dragX = this.dragY = 0;       // in radians
     this.stick = this.look = null;     // the fingers that walk and look round
-    this.stickX = this.stickY = 0;
+    this.tilt(0, 0);
     this.pointToss = this.pointing = false;
     this.pointX = this.pointY = 0;     // -1..1 across the view, up is +1
   }
@@ -77,6 +80,28 @@ export class Controls {
   button(name, down) {
     if (down) this.pressed[name] = true;
     this.held[name] = down;
+  }
+
+  // Moves the stick, and shows it on the knob. 1 is all the way.
+  tilt(x, y) {
+    this.stickX = x;
+    this.stickY = y;
+    const far = kReach * this.circle.offsetWidth / Math.max(Math.hypot(x, y), 1);
+    this.circle.firstElementChild.style.transform = `translate(${x * far}px, ${-y * far}px)`;
+  }
+  // If the touch is on the circle or just outside it, the middle of the circle and how far the knob goes.
+  onCircle(e) {
+    const box = this.circle.getBoundingClientRect(), x = box.left + box.width / 2, y = box.top + box.height / 2;
+    return Math.hypot(e.clientX - x, e.clientY - y) < box.width * 0.65 ? { x, y, reach: box.width * kReach } : null;
+  }
+  // The finger that walks is here. On the circle it works like a controller's stick, and elsewhere from where it came down.
+  walk(e) {
+    const { x, y, reach } = this.stick, dx = (e.clientX - x) / (reach ?? 60), dy = (y - e.clientY) / (reach ?? 60);
+    if (!reach) { this.tilt(clamp(dx, -1, 1), clamp(dy, -1, 1)); return; }
+    const far = Math.hypot(dx, dy) || 1, most = Math.max(far, 1), gentle = shape(far / most) / (far / most);
+    this.tilt(dx / most, dy / most); // the knob stays under the finger
+    this.stickX *= gentle;
+    this.stickY *= gentle;
   }
 
   aim(e) {
@@ -101,7 +126,8 @@ export class Controls {
       if (!this.holding) this.aim(e);
       this.pointToss = this.armed || this.mining;
     } else if (e.clientX < innerWidth * 0.45 && !this.stick) {
-      this.stick = { id: e.pointerId, x: e.clientX, y: e.clientY };
+      this.stick = { id: e.pointerId, ...(this.onCircle(e) ?? { x: e.clientX, y: e.clientY }) };
+      this.walk(e);
     } else if (!this.look) {
       this.look = { id: e.pointerId, x: e.clientX, y: e.clientY };
       this.aim(e);
@@ -115,8 +141,7 @@ export class Controls {
       if (this.last && (this.mining || (e.buttons && !(this.pointToss && e.buttons === 1)))) this.turn(e.clientX - this.last[0], e.clientY - this.last[1]);
       this.last = [e.clientX, e.clientY];
     } else if (this.stick?.id === e.pointerId) {
-      this.stickX = clamp((e.clientX - this.stick.x) / 60, -1, 1);
-      this.stickY = clamp((this.stick.y - e.clientY) / 60, -1, 1);
+      this.walk(e);
     } else if (this.look?.id === e.pointerId) {
       if (this.pointToss) this.aim(e);
       else this.turn(e.clientX - this.look.x, e.clientY - this.look.y);
@@ -126,7 +151,7 @@ export class Controls {
   }
   up(e) {
     if (e.pointerType === 'mouse') { if (!(e.buttons & 1)) this.pointToss = false; }
-    else if (this.stick?.id === e.pointerId) { this.stick = null; this.stickX = this.stickY = 0; }
+    else if (this.stick?.id === e.pointerId) { this.stick = null; this.tilt(0, 0); }
     else if (this.look?.id === e.pointerId) { this.look = null; this.pointToss = false; }
   }
 

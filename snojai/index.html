@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Snojai</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #6b4594; color: #fff; font: 16px system-ui, sans-serif; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  [hidden] { display: none !important; }
+  #view { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; display: block; }
+  #view.aiming { cursor: none; }
+  /* The picture lines up with the first frame of the opening: as tall as the window, and cut off at the sides. The numbers are from Snojai/App/Loading.mm. */
+  #loading { position: fixed; inset: 0; background: #6b4594; transition: opacity 1s ease-in-out; }
+  #loading.gone { opacity: 0; pointer-events: none; }
+  #loading img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center; -webkit-user-drag: none; }
+  #sign { position: absolute; left: 50%; bottom: 5.5%; transform: translate(-50%, 50%); width: max-content; max-width: 92vw; text-align: center; line-height: 1.2;
+    font: 700 clamp(21px, 3.95vh, 48px) ui-rounded, system-ui, sans-serif; filter: drop-shadow(0 0 5px rgb(26 10 41 / 0.75)) drop-shadow(0 0 5px rgb(26 10 41 / 0.5)); }
+  #dots { display: inline-flex; gap: 0.233em; margin-left: 0.17em; }
+  #dots i { width: 0.267em; height: 0.267em; border-radius: 50%; background: #fff; opacity: 0.3; animation: hop 1.3s infinite backwards; }
+  #dots i:nth-child(2) { animation-delay: 0.18s; }
+  #dots i:nth-child(3) { animation-delay: 0.36s; }
+  @keyframes hop {
+    0% { opacity: 0.3; transform: none; animation-timing-function: ease-out; }
+    20% { opacity: 1; transform: translateY(-0.3em); animation-timing-function: ease-in; }
+    40%, 100% { opacity: 0.3; transform: none; }
+  }
+  #silent { position: fixed; left: 50%; bottom: 5.5%; transform: translate(-50%, 50%); font-size: 18px; font-weight: 600; pointer-events: none; text-shadow: 0 1px 3px #301850, 0 0 8px #301850; }
+  #loading.failed img { opacity: 0.3; }
+  #loading.failed #sign { bottom: 50%; font-size: 24px; max-width: min(28em, 92vw); -webkit-user-select: text; user-select: text; }
+  .waiting #stats, .waiting #switches, .waiting #buttons { visibility: hidden; }
+  #stats { position: fixed; left: calc(12px + env(safe-area-inset-left)); top: calc(10px + env(safe-area-inset-top)); font-size: 13px; line-height: 1.5; font-variant-numeric: tabular-nums; white-space: pre-wrap; pointer-events: none; text-shadow: 0 1px 3px #301850, 0 0 8px #301850; }
+  #buttons { position: fixed; right: calc(28px + env(safe-area-inset-right)); bottom: calc(36px + env(safe-area-inset-bottom)); display: grid; grid-template-columns: 88px 88px; gap: 18px; }
+  #buttons button { width: 88px; height: 88px; border: 0; border-radius: 44px; background: rgb(115 77 153 / 0.55); color: #fff; font: 600 20px system-ui, sans-serif; touch-action: none; -webkit-user-select: none; user-select: none; }
+  #switches { position: fixed; right: calc(12px + env(safe-area-inset-right)); top: calc(10px + env(safe-area-inset-top)); display: flex; gap: 6px; }
+  #switches button { border: 0; border-radius: 14px; padding: 6px 12px; background: rgb(115 77 153 / 0.55); color: #fff; font: 13px system-ui, sans-serif; }
+  #switches button[aria-pressed=false] { opacity: 0.55; text-decoration: line-through; }
+</style>
+</head>
+<body class="waiting">
+<canvas id="view"></canvas>
+<div id="stats"></div>
+<div id="silent" hidden></div>
+<div id="switches" hidden>
+  <button data-what="music">Music</button>
+  <button data-what="sounds">Sounds</button>
+  <button data-what="vibration">Vibration</button>
+</div>
+<div id="buttons" hidden>
+  <button data-does="honk">Roll Snow</button>
+  <button data-does="gather" id="snow">Snow</button>
+  <button data-does="tube">Grab Ride</button>
+  <button data-does="jump">Jump</button>
+</div>
+<div id="loading"><img src="built/Loading.jpg" alt=""><div id="sign"><span id="message">Loading</span><span id="dots"><i></i><i></i><i></i></span></div></div>
+<script type="module" src="game.js"></script>
+</body>
+</html>

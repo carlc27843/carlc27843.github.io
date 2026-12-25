@@ -4,15 +4,16 @@ import { Renderer } from './renderer.js';
 import { Controls } from './controls.js';
 import { Speaker } from './speaker.js';
 import { seal } from './seal.js';
+import { Pace } from './pace.js';
 
 const kMaxLoose = 32000;       // sj::kMaxLoose
-const kMaxPixelHeight = 1200;  // the painterly look does not need every pixel of a sharp screen
 const kMineSplats = 6000000;   // sj::Mine::kMemory
 const kFrame = 1000 / 60;
 
 const $ = id => document.getElementById(id);
 const canvas = $('view');
 const touch = matchMedia('(pointer: coarse)').matches;
+const kMaxPixelHeight = touch ? 960 : 1200; // the painterly look does not need every pixel of a sharp screen. As in Render/Renderer.mm
 $('silent').textContent = touch ? 'Tap for sound' : 'Click or press a key for sound';
 
 // An iPad that runs out of memory closes the page without a word, and then opens it again. So the page notes down what
@@ -116,18 +117,8 @@ function sendMine(renderer, game, bytes, mining) {
 function play(renderer, game, bytes, report, speaker) {
   const controls = new Controls(canvas, speaker);
   setUpButtons(controls, speaker);
-  let running = true, last = performance.now(), quality = 1, frames = 0, statsAt = last, work = 0, slowest = 0, shown = 0, usual = kFrame;
-
-  function adjustQuality(gap) {
-    // Draw fewer, larger dabs if the graphics chip falls behind, and recover slowly.
-    // Safari does part of the work where neither of the two times can see it, so late frames count too. But a browser may
-    // hold the page at 30 frames a second to save power, which no lower detail can cure, so on their own they only go so far.
-    if (gap < 250) usual += (gap - usual) * 0.05;
-    const late = usual > 19;
-    if (renderer.gpuMs > 14.5) quality = Math.max(0.4, quality - 0.01);
-    else if (late) quality = Math.max(Math.min(quality, renderer.gpuMs ? 0.65 : 0.4), quality - 0.005);
-    else if (usual < 17.5 && renderer.gpuMs < 10.5) quality = Math.min(1, quality + 0.0005);
-  }
+  const pace = new Pace();
+  let running = true, last = performance.now(), frames = 0, statsAt = last, work = 0, slowest = 0, shown = 0;
 
   function frame(now) {
     if (!running) return;
@@ -150,11 +141,11 @@ function play(renderer, game, bytes, report, speaker) {
     speaker.buzz(controls.pad, start);
     if ($('silent').hidden === speaker.held) $('silent').hidden = !speaker.held;
     canvas.classList.toggle('aiming', controls.armed && controls.pointing); // the candy ring stands in for the arrow
-    adjustQuality(gap);
+    pace.note(gap);
 
     const sharp = Math.min(devicePixelRatio, kMaxPixelHeight / Math.max(canvas.clientHeight, 1));
-    renderer.fitTargets(Math.max(1, Math.round(canvas.clientWidth * sharp)), Math.max(1, Math.round(canvas.clientHeight * sharp)));
-    const draws = game._snojaiBuild(renderer.width, renderer.height, quality);
+    renderer.fitTargets(Math.max(1, Math.round(canvas.clientWidth * sharp)), Math.max(1, Math.round(canvas.clientHeight * sharp)), pace.scale);
+    const draws = game._snojaiBuild(renderer.width, renderer.height, pace.detail);
     renderer.draw(bytes(game._snojaiFrame(), 480), bytes(game._snojaiDraws(), draws * 128), bytes(game._snojaiLoose(), game._snojaiLooseCount() * 32));
 
     const end = performance.now();
@@ -166,16 +157,15 @@ function play(renderer, game, bytes, report, speaker) {
       setTimeout(() => { if (running) $('loading').hidden = true; }, 1100);
     }
     if (end - statsAt > 1000) {
-      const graphics = renderer.gpuMs ? `   graphics ${renderer.gpuMs.toFixed(1)} ms` : '';
-      $('stats').textContent = `${Math.round(frames * 1000 / (end - statsAt))} frames/s   slowest ${Math.round(slowest)} ms   detail ${Math.round(quality * 100)}%   ` +
-        `${Math.round(game._snojaiDabsDrawn() / 1000)}k splats${graphics}   game ${(work / frames).toFixed(1)} ms\n` +
+      $('stats').textContent = `${Math.round(frames * 1000 / (end - statsAt))} frames/s   slowest ${Math.round(slowest)} ms   detail ${Math.round(pace.detail * 100)}%   ` +
+        `${Math.round(game._snojaiDabsDrawn() / 1000)}k splats   ${renderer.width} x ${renderer.height}   graphics ${renderer.graphicsMs.toFixed(1)} ms   game ${(work / frames).toFixed(1)} ms\n` +
         `Loaded in ${report.loadSeconds.toFixed(1)} s   ${Math.round(report.memoryMB)} MB`;
       statsAt = end;
       frames = work = slowest = 0;
     }
   }
 
-  window.snojai = { game, controls, speaker, renderer, report, step, pause: () => { running = false; } }; // for looking at from the browser's console
+  window.snojai = { game, controls, speaker, renderer, report, pace, step, pause: () => { running = false; } }; // for looking at from the browser's console
   requestAnimationFrame(frame);
   return () => { running = false; };
 }

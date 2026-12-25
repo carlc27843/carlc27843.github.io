@@ -43,23 +43,23 @@ export class Renderer {
     if (!navigator.gpu) throw new Error('This browser has no WebGPU. Try the latest Chrome, or Safari 26 or later.');
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
     if (!adapter) throw new Error('This browser has WebGPU, but could not find a graphics chip to use with it.');
-    const timed = adapter.features.has('timestamp-query');
     // The whole park fits in one piece of memory if the chip allows more than the usual 128 MB, and then it takes fewer draws.
     const room = name => Math.min(adapter.limits[name], 1 << 28);
     const requiredLimits = { maxStorageBufferBindingSize: room('maxStorageBufferBindingSize'), maxBufferSize: room('maxBufferSize') };
-    const device = await adapter.requestDevice({ requiredFeatures: timed ? ['timestamp-query'] : [], requiredLimits });
+    const device = await adapter.requestDevice({ requiredLimits });
     const answer = await fetch(new URL('shaders.wgsl', import.meta.url));
     if (!answer.ok) throw new Error('Could not load the shaders.');
     const r = new Renderer();
-    await r.setUp(canvas, device, await answer.text(), timed);
+    await r.setUp(canvas, device, await answer.text());
     r.adapterInfo = adapter.info;
     return r;
   }
 
-  async setUp(canvas, device, code, timed) {
+  async setUp(canvas, device, code) {
     this.canvas = canvas;
     this.device = device;
-    this.gpuMs = 0; // how long the graphics chip took over a recent frame, or 0 if the browser will not say
+    this.graphicsMs = 0; // how long a frame takes once the page has handed it over, on average
+    this.doneAt = 0;
     this.context = canvas.getContext('webgpu');
     const format = navigator.gpu.getPreferredCanvasFormat();
     this.screenFormat = format + '-srgb';
@@ -107,11 +107,6 @@ export class Renderer {
     for (let i = 0; i < kChunk; i++) index.set([0, 1, 2, 2, 1, 3].map(corner => i * 4 + corner), i * 6);
     this.indices = device.createBuffer({ size: index.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
     device.queue.writeBuffer(this.indices, 0, index);
-    if (timed) {
-      this.queries = device.createQuerySet({ type: 'timestamp', count: 2 });
-      this.queryBuffer = device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
-      this.times = device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-    }
   }
 
   group(layout, resources) {
@@ -130,10 +125,14 @@ export class Renderer {
   // Makes room for the mine, without filling it in yet. It is seldom full, so it is kept in smaller pieces.
   loadMine(most) { this.mine = new SplatStore(this, this.mostInDraw, most, 1 << 27); }
 
-  fitTargets(width, height) {
+  // The park is drawn at a scale of the canvas's size, and stretched to fill it in the last step.
+  fitTargets(canvasWidth, canvasHeight, scale) {
+    const { canvas } = this, width = Math.max(1, Math.round(canvasWidth * scale)), height = Math.max(1, Math.round(canvasHeight * scale));
+    if (canvas.width !== canvasWidth) canvas.width = canvasWidth;
+    if (canvas.height !== canvasHeight) canvas.height = canvasHeight;
     if (this.width === width && this.height === height) return;
-    this.width = this.canvas.width = width;
-    this.height = this.canvas.height = height;
+    this.width = width;
+    this.height = height;
     for (const t of this.targets ?? []) t.destroy();
     this.targets = [];
     const { RENDER_ATTACHMENT, TEXTURE_BINDING } = GPUTextureUsage;
@@ -205,13 +204,11 @@ export class Renderer {
     queue.writeBuffer(this.downBuffer, 0, new Float32Array([0, 1 / kBlurHeight, time, 0]));
 
     const commands = device.createCommandEncoder();
-    const timing = this.queries && this.times.mapState === 'unmapped';
 
     // ---- the park
     const pass = commands.beginRenderPass({
       colorAttachments: [{ view: this.msaaColor, resolveTarget: this.scene, loadOp: 'clear', storeOp: 'discard' }],
       depthStencilAttachment: { view: this.msaaDepth, depthLoadOp: 'clear', depthClearValue: 1, depthStoreOp: 'discard' },
-      ...(timing && { timestampWrites: { querySet: this.queries, beginningOfPassWriteIndex: 0 } }),
     });
     pass.setPipeline(this.splatPipe);
     pass.setBindGroup(0, this.frameGroup);
@@ -226,10 +223,9 @@ export class Renderer {
     pass.end();
 
     // ---- the dreamy finish
-    const post = (pipe, view, group, last) => {
+    const post = (pipe, view, group) => {
       const p = commands.beginRenderPass({
         colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store' }],
-        ...(last && timing && { timestampWrites: { querySet: this.queries, endOfPassWriteIndex: 1 } }),
       });
       p.setPipeline(pipe);
       p.setBindGroup(0, group);
@@ -238,16 +234,14 @@ export class Renderer {
     };
     post(this.blurPipe, this.blurA, this.acrossGroup);
     post(this.blurPipe, this.blurB, this.downGroup);
-    post(this.finishPipe, this.context.getCurrentTexture().createView({ format: this.screenFormat }), this.finishGroup, true);
-    if (timing) {
-      commands.resolveQuerySet(this.queries, 0, 2, this.queryBuffer, 0);
-      commands.copyBufferToBuffer(this.queryBuffer, 0, this.times, 0, 16);
-    }
+    post(this.finishPipe, this.context.getCurrentTexture().createView({ format: this.screenFormat }), this.finishGroup);
     queue.submit([commands.finish()]);
-    if (timing) this.times.mapAsync(GPUMapMode.READ).then(() => {
-      const [began, ended] = new BigUint64Array(this.times.getMappedRange());
-      if (ended > began) this.gpuMs = Number(ended - began) / 1e6;
-      this.times.unmap();
+    // Safari's own timestamps leave out most of the work, so go by when each frame is finished.
+    const sent = performance.now();
+    queue.onSubmittedWorkDone().then(() => {
+      const now = performance.now(), took = now - Math.max(sent, this.doneAt); // it may have had to wait for the one before
+      this.doneAt = now;
+      this.graphicsMs += (took - this.graphicsMs) * 0.1;
     }).catch(() => {}); // the page is closing
   }
 }

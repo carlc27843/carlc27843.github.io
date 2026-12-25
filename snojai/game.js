@@ -116,17 +116,17 @@ function sendMine(renderer, game, bytes, mining) {
 function play(renderer, game, bytes, report, speaker) {
   const controls = new Controls(canvas, speaker);
   setUpButtons(controls, speaker);
-  let running = true, last = performance.now(), quality = 1, frames = 0, statsAt = last, work = 0, slowest = 0, shown = 0;
+  let running = true, last = performance.now(), quality = 1, frames = 0, statsAt = last, work = 0, slowest = 0, shown = 0, usual = kFrame;
 
   function adjustQuality(gap) {
     // Draw fewer, larger dabs if the graphics chip falls behind, and recover slowly.
-    if (renderer.gpuMs) {
-      if (renderer.gpuMs > 14.5) quality = Math.max(0.4, quality - 0.01);
-      else if (renderer.gpuMs < 10.5) quality = Math.min(1, quality + 0.002);
-    } else if (gap < 250) { // the browser will not say how long it took, so go by the gaps between frames
-      if (gap > 21) quality = Math.max(0.4, quality - 0.01);
-      else quality = Math.min(1, quality + 0.002);
-    }
+    // Safari does part of the work where neither of the two times can see it, so late frames count too. But a browser may
+    // hold the page at 30 frames a second to save power, which no lower detail can cure, so on their own they only go so far.
+    if (gap < 250) usual += (gap - usual) * 0.05;
+    const late = usual > 19;
+    if (renderer.gpuMs > 14.5) quality = Math.max(0.4, quality - 0.01);
+    else if (late) quality = Math.max(Math.min(quality, renderer.gpuMs ? 0.65 : 0.4), quality - 0.005);
+    else if (usual < 17.5 && renderer.gpuMs < 10.5) quality = Math.min(1, quality + 0.0005);
   }
 
   function frame(now) {
@@ -155,7 +155,7 @@ function play(renderer, game, bytes, report, speaker) {
     const sharp = Math.min(devicePixelRatio, kMaxPixelHeight / Math.max(canvas.clientHeight, 1));
     renderer.fitTargets(Math.max(1, Math.round(canvas.clientWidth * sharp)), Math.max(1, Math.round(canvas.clientHeight * sharp)));
     const draws = game._snojaiBuild(renderer.width, renderer.height, quality);
-    renderer.draw(bytes(game._snojaiFrame(), 480), bytes(game._snojaiDraws(), draws * 256), bytes(game._snojaiLoose(), game._snojaiLooseCount() * 32));
+    renderer.draw(bytes(game._snojaiFrame(), 480), bytes(game._snojaiDraws(), draws * 128), bytes(game._snojaiLoose(), game._snojaiLooseCount() * 32));
 
     const end = performance.now();
     work += end - start;

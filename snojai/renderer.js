@@ -1,15 +1,16 @@
 // Draws the game with WebGPU, in the same steps as Snojai/Render/Renderer.mm does with Metal.
-const kSplatBytes = 32, kDrawBytes = 256, kFrameBytes = 480, kObjectBytes = 112;
+const kSplatBytes = 32, kDrawBytes = 128, kFrameBytes = 480;
+const kChunk = 128; // splats that are drawn as one piece
 const kHdr = 'rgba16float', kDepth = 'depth32float', kSamples = 4, kBlurHeight = 270;
 
 // A long list of splats in the graphics chip's memory. It can be more than every graphics chip promises to read
 // as one piece. So it is kept in several overlapping ones, and any draw fits inside one of them.
 class SplatStore {
-  constructor(renderer, mostInDraw, size) {
+  constructor(renderer, mostInDraw, size, mostBytes = Infinity) {
     const { limits } = renderer.device;
     this.renderer = renderer;
     this.size = size;
-    this.most = Math.floor(Math.min(limits.maxStorageBufferBindingSize, limits.maxBufferSize) / kSplatBytes);
+    this.most = Math.floor(Math.min(limits.maxStorageBufferBindingSize, limits.maxBufferSize, mostBytes) / kSplatBytes);
     this.step = this.most - mostInDraw;
     if (this.step <= 0) throw new Error('This graphics chip cannot hold the park.');
     this.pieces = []; // made when they are first needed
@@ -43,7 +44,10 @@ export class Renderer {
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
     if (!adapter) throw new Error('This browser has WebGPU, but could not find a graphics chip to use with it.');
     const timed = adapter.features.has('timestamp-query');
-    const device = await adapter.requestDevice({ requiredFeatures: timed ? ['timestamp-query'] : [] });
+    // The whole park fits in one piece of memory if the chip allows more than the usual 128 MB, and then it takes fewer draws.
+    const room = name => Math.min(adapter.limits[name], 1 << 28);
+    const requiredLimits = { maxStorageBufferBindingSize: room('maxStorageBufferBindingSize'), maxBufferSize: room('maxBufferSize') };
+    const device = await adapter.requestDevice({ requiredFeatures: timed ? ['timestamp-query'] : [], requiredLimits });
     const answer = await fetch(new URL('shaders.wgsl', import.meta.url));
     if (!answer.ok) throw new Error('Could not load the shaders.');
     const r = new Renderer();
@@ -65,7 +69,7 @@ export class Renderer {
     const layout = entries => device.createBindGroupLayout({ entries });
     this.frameLayout = layout([{ binding: 0, visibility: VERTEX | FRAGMENT, buffer: { type: 'uniform' } }]);
     this.splatLayout = layout([{ binding: 0, visibility: VERTEX, buffer: { type: 'read-only-storage' } }]);
-    this.objectLayout = layout([{ binding: 0, visibility: VERTEX, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: kObjectBytes } }]);
+    this.objectLayout = layout([0, 1].map(binding => ({ binding, visibility: VERTEX, buffer: { type: 'read-only-storage' } })));
     this.postLayout = layout([
       { binding: 0, visibility: FRAGMENT, buffer: { type: 'uniform' } },
       { binding: 1, visibility: FRAGMENT, sampler: {} },
@@ -97,7 +101,12 @@ export class Renderer {
     this.acrossBuffer = uniform(16);
     this.downBuffer = uniform(16);
     this.sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
-    this.drawRoom = 0;
+    this.drawRoom = this.chunkRoom = 0;
+    // Every dab is two triangles over four corners; all chunks share one index list.
+    const index = new Uint16Array(kChunk * 6);
+    for (let i = 0; i < kChunk; i++) index.set([0, 1, 2, 2, 1, 3].map(corner => i * 4 + corner), i * 6);
+    this.indices = device.createBuffer({ size: index.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(this.indices, 0, index);
     if (timed) {
       this.queries = device.createQuerySet({ type: 'timestamp', count: 2 });
       this.queryBuffer = device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
@@ -116,19 +125,10 @@ export class Renderer {
     this.park.write(splats, 0, this.park.size);
     this.loose = new SplatStore(this, 0, mostLoose);
     this.mostInDraw = mostInDraw;
-
-    // Every dab is two triangles over four corners; all clouds share one index list.
-    this.indices = this.device.createBuffer({ size: mostInDraw * 24, usage: GPUBufferUsage.INDEX, mappedAtCreation: true });
-    const index = new Uint32Array(this.indices.getMappedRange());
-    for (let i = 0, k = 0, v = 0; i < mostInDraw; i++, v += 4) {
-      index[k++] = v; index[k++] = v + 1; index[k++] = v + 2;
-      index[k++] = v + 2; index[k++] = v + 1; index[k++] = v + 3;
-    }
-    this.indices.unmap();
   }
 
-  // Makes room for the mine, without filling it in yet.
-  loadMine(most) { this.mine = new SplatStore(this, this.mostInDraw, most); }
+  // Makes room for the mine, without filling it in yet. It is seldom full, so it is kept in smaller pieces.
+  loadMine(most) { this.mine = new SplatStore(this, this.mostInDraw, most, 1 << 27); }
 
   fitTargets(width, height) {
     if (this.width === width && this.height === height) return;
@@ -155,18 +155,51 @@ export class Renderer {
     this.finishGroup = post(this.acrossBuffer, this.scene, this.blurB);
   }
 
+  // Cuts everything there is to draw into chunks, and puts them together into as few draws as possible. Safari takes a while
+  // over each draw, in a process of its own where the page cannot see it, and a wide view has more than a thousand objects.
+  // Returns the runs of chunks whose splats are in the same piece of memory. The order stays the same: nearest first.
+  gather(numbers, count) {
+    const runs = [], size = kDrawBytes / 4;
+    let n = 0, run = null;
+    for (let i = 0; i < count; i++) {
+      const at = i * size + 28, dabs = numbers[at + 1], piece = [this.park, this.loose, this.mine][numbers[at + 2]].pieceAt(numbers[at]);
+      numbers[at] -= piece.first;
+      if (run?.piece !== piece) runs.push(run = { piece, start: n, end: n });
+      const more = Math.ceil(dabs / kChunk);
+      if (!this.chunks || (n + more) * 2 > this.chunks.length) {
+        const bigger = new Uint32Array(Math.max(1 << 15, (n + more) * 4));
+        if (this.chunks) bigger.set(this.chunks);
+        this.chunks = bigger;
+      }
+      for (let from = 0; from < dabs; from += kChunk, n++) { this.chunks[n * 2] = i; this.chunks[n * 2 + 1] = from; }
+      run.end = n;
+    }
+    return runs;
+  }
+
+  makeRoom(draws, chunks) {
+    if (draws <= this.drawRoom && chunks <= this.chunkRoom) return;
+    this.drawBuffer?.destroy();
+    this.chunkBuffer?.destroy();
+    this.drawRoom = Math.max(1024, this.drawRoom, draws * 2);
+    this.chunkRoom = Math.max(8192, this.chunkRoom, chunks * 2);
+    const storage = size => this.device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    this.drawBuffer = storage(this.drawRoom * kDrawBytes);
+    this.chunkBuffer = storage(this.chunkRoom * 8);
+    this.drawGroup = this.group(this.objectLayout, [{ buffer: this.drawBuffer }, { buffer: this.chunkBuffer }]);
+  }
+
   // frame, draws and loose are bytes in the game's memory, laid out as in web/WebMain.cpp.
   draw(frame, draws, loose) {
     const { device } = this, { queue } = device, count = draws.byteLength / kDrawBytes;
-    if (count > this.drawRoom) {
-      this.drawBuffer?.destroy();
-      this.drawRoom = Math.max(1024, count * 2);
-      this.drawBuffer = device.createBuffer({ size: this.drawRoom * kDrawBytes, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-      this.drawGroup = this.group(this.objectLayout, [{ buffer: this.drawBuffer, size: kObjectBytes }]);
-    }
     const list = draws.slice(), numbers = new Uint32Array(list.buffer), look = frame.slice(), time = new Float32Array(look.buffer)[19];
+    const runs = this.gather(numbers, count), chunks = runs.length ? runs.at(-1).end : 0;
+    this.makeRoom(count, chunks);
     queue.writeBuffer(this.frameBuffer, 0, look);
-    if (count) queue.writeBuffer(this.drawBuffer, 0, list);
+    if (chunks) {
+      queue.writeBuffer(this.drawBuffer, 0, list);
+      queue.writeBuffer(this.chunkBuffer, 0, this.chunks, 0, chunks * 2);
+    }
     this.loose.write(loose, 0, loose.byteLength / kSplatBytes);
     queue.writeBuffer(this.acrossBuffer, 0, new Float32Array([1 / this.blurWidth, 0, time, 0]));
     queue.writeBuffer(this.downBuffer, 0, new Float32Array([0, 1 / kBlurHeight, time, 0]));
@@ -182,15 +215,11 @@ export class Renderer {
     });
     pass.setPipeline(this.splatPipe);
     pass.setBindGroup(0, this.frameGroup);
-    pass.setIndexBuffer(this.indices, 'uint32');
-    let bound = null;
-    for (let i = 0; i < count; i++) {
-      const at = i * (kDrawBytes / 4) + kObjectBytes / 4, dabs = numbers[at + 1];
-      const store = [this.park, this.loose, this.mine][numbers[at + 2]], piece = store.pieceAt(numbers[at]);
-      const first = numbers[at] - piece.first;
-      if (bound !== piece) pass.setBindGroup(1, (bound = piece).group);
-      pass.setBindGroup(2, this.drawGroup, [i * kDrawBytes]);
-      pass.drawIndexed(dabs * 6, 1, 0, 0, first);
+    pass.setIndexBuffer(this.indices, 'uint16');
+    if (chunks) pass.setBindGroup(2, this.drawGroup);
+    for (const { piece, start, end } of runs) {
+      pass.setBindGroup(1, piece.group);
+      pass.drawIndexed(kChunk * 6, end - start, 0, 0, start);
     }
     pass.setPipeline(this.skyPipe);
     pass.draw(3);

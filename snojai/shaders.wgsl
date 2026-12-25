@@ -1,5 +1,6 @@
 // Snojai/Render/Splat.metal, rewritten line for line in WebGPU's shading language.
 // Change one and the other should follow. The comments that explain the look are over there.
+// Only the start of splatVertex differs: here, many objects are drawn at once.
 
 struct Splat {
     px: f32, py: f32, pz: f32,
@@ -39,11 +40,14 @@ struct Object {
     lamp: vec4f,
     params: vec4f,
     logo: vec4f,
+    first: u32, // its splats
+    count: u32,
 }
 
 @group(0) @binding(0) var<uniform> F: Frame;
 @group(1) @binding(0) var<storage, read> splats: array<Splat>;
-@group(2) @binding(0) var<uniform> O: Object;
+@group(2) @binding(0) var<storage, read> objects: array<Object>;
+@group(2) @binding(1) var<storage, read> chunks: array<vec2u>; // which object, and how many of its splats come before
 
 // ---------------------------------------------------------------- helpers
 
@@ -110,7 +114,7 @@ struct SplatOut {
 }
 
 // The logo is lit by itself, and each of its dabs carries two colours: "albedo" in the warm, and "light" once the frost has come by.
-fn logoDab(s: Splat, start: SplatOut, uv: vec2f, at: vec3f, n: vec3f, view: vec3f) -> SplatOut {
+fn logoDab(O: Object, s: Splat, start: SplatOut, uv: vec2f, at: vec3f, n: vec3f, view: vec3f) -> SplatOut {
     var out = start;
     var p = at;
     let kind = (s.misc >> 16u) & 255u;
@@ -163,14 +167,21 @@ fn logoDab(s: Splat, start: SplatOut, uv: vec2f, at: vec3f, n: vec3f, view: vec3
     return out;
 }
 
-// Each draw is one "instance", numbered with the place of its first splat in the buffer.
+// Each "instance" is a chunk of up to kChunk splats (see renderer.js) of one object.
 @vertex
-fn splatVertex(@builtin(vertex_index) vid: u32, @builtin(instance_index) first: u32) -> SplatOut {
+fn splatVertex(@builtin(vertex_index) vid: u32, @builtin(instance_index) which: u32) -> SplatOut {
     var out: SplatOut;
-    let s = splats[first + (vid >> 2u)];
+    let chunk = chunks[which];
+    let O = objects[chunk.x];
+    let dab = chunk.y + (vid >> 2u);
+    if (dab >= O.count) { // the last chunk of an object is seldom full
+        out.position = vec4f(0.0, 0.0, -2.0, 1.0);
+        return out;
+    }
+    let s = splats[O.first + dab];
     let corner = vid & 3u;
     let uv = vec2f(select(-1.0, 1.0, (corner & 1u) != 0u), select(-1.0, 1.0, (corner & 2u) != 0u));
-    let seedBits = (s.normal >> 24u) + (s.albedo << 8u) + vid / 4u * 977u;
+    let seedBits = (s.normal >> 24u) + (s.albedo << 8u) + dab * 977u;
     let seed = byteAt(s.normal, 3u);
     let kind = (s.misc >> 16u) & 255u;
     var ao = byteAt(s.misc, 0u);
@@ -197,7 +208,7 @@ fn splatVertex(@builtin(vertex_index) vid: u32, @builtin(instance_index) first: 
         return out;
     }
 
-    if (O.logo.w > 0.5) { return logoDab(s, out, uv, p, n, view); }
+    if (O.logo.w > 0.5) { return logoDab(O, s, out, uv, p, n, view); }
 
     // ---- where the dab sits
     var facing = view;

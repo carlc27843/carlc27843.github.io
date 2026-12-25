@@ -137,6 +137,8 @@ function play(renderer, game, bytes, report, speaker) {
     const mining = !!game._snojaiMining();
     if (mining !== controls.mining) $('snow').textContent = mining ? 'Dig' : 'Snow';
     controls.mine(mining);
+    const roll = ['Roll Snow', 'Go Down', 'Go Up'][game._snojaiLift()]; // the same button starts the elevator
+    if ($('roll').textContent !== roll) $('roll').textContent = roll;
     sendMine(renderer, game, bytes, game._snojaiInMine());
     speaker.buzz(controls.pad, start);
     if ($('silent').hidden === speaker.held) $('silent').hidden = !speaker.held;

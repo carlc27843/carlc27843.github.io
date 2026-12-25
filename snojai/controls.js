@@ -86,18 +86,17 @@ export class Controls {
   tilt(x, y) {
     this.stickX = x;
     this.stickY = y;
-    const far = kReach * this.circle.offsetWidth / Math.max(Math.hypot(x, y), 1);
+    const far = kReach * this.circle.offsetWidth;
     this.circle.firstElementChild.style.transform = `translate(${x * far}px, ${-y * far}px)`;
   }
-  // If the touch is on the circle or just outside it, the middle of the circle and how far the knob goes.
+  // If the touch is on the circle, give or take a little, the middle of the circle and how far the knob goes.
   onCircle(e) {
     const box = this.circle.getBoundingClientRect(), x = box.left + box.width / 2, y = box.top + box.height / 2;
-    return Math.hypot(e.clientX - x, e.clientY - y) < box.width * 0.65 ? { x, y, reach: box.width * kReach } : null;
+    return Math.hypot(e.clientX - x, e.clientY - y) < box.width * 0.55 ? { x, y, reach: box.width * kReach } : null;
   }
-  // The finger that walks is here. On the circle it works like a controller's stick, and elsewhere from where it came down.
+  // The finger that walks is here.
   walk(e) {
-    const { x, y, reach } = this.stick, dx = (e.clientX - x) / (reach ?? 60), dy = (y - e.clientY) / (reach ?? 60);
-    if (!reach) { this.tilt(clamp(dx, -1, 1), clamp(dy, -1, 1)); return; }
+    const { x, y, reach } = this.stick, dx = (e.clientX - x) / reach, dy = (y - e.clientY) / reach;
     const far = Math.hypot(dx, dy) || 1, most = Math.max(far, 1), gentle = shape(far / most) / (far / most);
     this.tilt(dx / most, dy / most); // the knob stays under the finger
     this.stickX *= gentle;
@@ -118,6 +117,7 @@ export class Controls {
   down(e) {
     if (this.speaker.spend()) return;
     this.skip = true;
+    const circle = e.pointerType !== 'mouse' && this.onCircle(e);
     if (!this.holding) this.canvas.setPointerCapture(e.pointerId);
     if (e.pointerType === 'mouse') {
       this.last = [e.clientX, e.clientY];
@@ -125,8 +125,9 @@ export class Controls {
       if (this.mining) this.holdMouse();
       if (!this.holding) this.aim(e);
       this.pointToss = this.armed || this.mining;
-    } else if (e.clientX < innerWidth * 0.45 && !this.stick) {
-      this.stick = { id: e.pointerId, ...(this.onCircle(e) ?? { x: e.clientX, y: e.clientY }) };
+    } else if (circle) {
+      if (this.stick) return;
+      this.stick = { id: e.pointerId, ...circle };
       this.walk(e);
     } else if (!this.look) {
       this.look = { id: e.pointerId, x: e.clientX, y: e.clientY };

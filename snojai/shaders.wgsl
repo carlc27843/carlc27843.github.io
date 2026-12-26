@@ -16,6 +16,8 @@ const KIND_PLUSH = 2u;
 const KIND_GLOW = 3u;
 const KIND_FLAKE = 4u;
 const KIND_SHINY = 5u;
+const KIND_POOL = 10u;
+const KIND_STREAM = 11u;
 const KIND_GROUND = 6u;
 const KIND_FUR = 7u;
 const KIND_ICE = 8u;
@@ -186,11 +188,25 @@ fn splatVertex(@builtin(vertex_index) vid: u32, @builtin(instance_index) which: 
     let kind = (s.misc >> 16u) & 255u;
     var ao = byteAt(s.misc, 0u);
     let strand = kind == KIND_FUR;
-    let stretch = 1.0 + select(2.0, 11.0, strand) * byteAt(s.misc, 1u);
+    let stream = kind == KIND_STREAM;
+    let pool = kind == KIND_POOL;
+    let stretch = 1.0 + select(2.0, 11.0, strand || stream) * byteAt(s.misc, 1u);
     let time = F.camPos.w;
 
-    let p = (O.model * vec4f(s.px, s.py, s.pz, 1.0)).xyz;
-    let n = normalize((O.model * vec4f(sbyteAt(s.normal, 0u), sbyteAt(s.normal, 1u), sbyteAt(s.normal, 2u), 0.0)).xyz);
+    var p = (O.model * vec4f(s.px, s.py, s.pz, 1.0)).xyz;
+    var n = normalize((O.model * vec4f(sbyteAt(s.normal, 0u), sbyteAt(s.normal, 1u), sbyteAt(s.normal, 2u), 0.0)).xyz);
+    var crest = 0.0;
+    if (pool) { // rings spread from where the water falls in, over a little chop
+        let come = byteAt(s.albedo, 3u) * 3.0;
+        let calm = 1.0 / (1.0 + 1.3 * come);
+        let run = normalize(n.xz + vec2f(1e-5, 0.0));
+        let phase = come * 25.0 - time * 8.5 + 1.3 * sin(p.x * 4.3 + p.z * 1.9 + time * 0.7) + 1.3 * sin(p.z * 5.1 - p.x * 2.3 - time * 0.9);
+        let slope = cos(phase) * 0.30 * calm;
+        let chop = vec2f(sin(p.x * 8.0 + p.z * 5.0 + time * 2.6), sin(p.z * 9.0 - p.x * 4.0 - time * 2.1)) * 0.06;
+        n = normalize(vec3f(chop.x - run.x * slope, 1.0, chop.y - run.y * slope));
+        crest = smoothstep(0.55, 1.0, sin(phase)) * calm;
+        p.y += sin(phase) * 0.014 * calm;
+    }
     let toEye = F.camPos.xyz - p;
     let dist = length(toEye);
     let view = toEye / max(dist, 0.001);
@@ -203,7 +219,7 @@ fn splatVertex(@builtin(vertex_index) vid: u32, @builtin(instance_index) which: 
     out.color = vec3f(0.0);
     let snow = kind == KIND_SNOW || kind == KIND_GROUND;
     let billboard = kind == KIND_FLAKE || kind == KIND_GLOW;
-    if (!billboard && ndv < select(-0.25, -0.75, strand)) { // facing away: throw it out early
+    if (!billboard && !stream && ndv < select(-0.25, -0.75, strand)) { // facing away: throw it out early
         out.position = vec4f(0.0, 0.0, -2.0, 1.0);
         return out;
     }
@@ -222,7 +238,7 @@ fn splatVertex(@builtin(vertex_index) vid: u32, @builtin(instance_index) which: 
     let sn = sin(turn);
     var ax = side * cs + up * sn;
     var ay = up * cs - side * sn;
-    if (strand) {
+    if (strand || stream) {
         ay = n;
         ax = cross(n, view);
         if (length(ax) < 0.05) { ax = F.camRight.xyz; } else { ax = normalize(ax); }
@@ -230,7 +246,7 @@ fn splatVertex(@builtin(vertex_index) vid: u32, @builtin(instance_index) which: 
     var radius = s.radius * O.params.x;
     let pixel = dist * F.camUp.w * 2.0 / F.camForward.w;
     radius = max(radius, pixel * 0.75);
-    let icyFloor = kind == KIND_ICE && n.y > 0.6 && p.y < F.camPos.y;
+    let icyFloor = (kind == KIND_ICE || pool) && n.y > 0.6 && p.y < F.camPos.y;
     if (O.params.y < 0.5 && O.params.w < 0.5 && kind != KIND_GROUND && kind != KIND_FLAKE && !icyFloor) {
         radius *= smoothstep(0.25, 0.8, dist); // melt away from the lens
         // ...and from the line of sight, so the player is never hidden
@@ -333,6 +349,17 @@ fn splatVertex(@builtin(vertex_index) vid: u32, @builtin(instance_index) which: 
         c += albedo * (glow * (0.9 + 0.9 * rim));
         let sparkle = hash1(seedBits + u32(i32(dot(view, vec3f(91.0, 57.0, 73.0)) * 0.9 + 300.0)));
         if (sparkle > 0.997 && dist < 22.0) { out.glint = 0.35 + 1.2 * saturate(lamp.z); }
+    } else if (pool) {
+        let r = n * (2.0 * ndv) - view;
+        let sky = skyColor(normalize(vec3f(r.x, max(r.y, 0.02), r.z)), L);
+        c = mix(c, sky * (0.35 + 0.65 * ao), 0.10 + 0.62 * rim * rim * rim);
+        c += (ambient * 0.8 + lamp * 0.45) * vec3f(0.62, 0.86, 1.0) * (crest * 0.42);
+        c += kSunColor * (sun * 1.6 * pow(saturate(dot(n, normalize(L + view))), 90.0));
+    } else if (stream) { // the light comes through it
+        let behind = pow(saturate(-dot(view, L)), 3.0);
+        c = albedo * (kSkyLight * 1.25 + kSunColor * (sun * (0.28 + 0.9 * behind)) + lamp * 0.8 + vec3f(0.05, 0.07, 0.09));
+        let flash = hash1(seedBits + u32(i32(time * 9.0 + seed * 9.0)) * 131u);
+        if (flash > 0.94 && dist < 30.0) { out.glint = 0.5 + 1.2 * sun + 0.4 * saturate(lamp.z); }
     } else if (kind == KIND_GLOW) {
         let twinkle = 0.82 + 0.18 * sin(time * (1.3 + seed * 2.0) + seed * 40.0);
         c = albedo * (0.4 + 5.5 * glow * twinkle);

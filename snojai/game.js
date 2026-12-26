@@ -6,7 +6,7 @@ import { Speaker } from './speaker.js';
 import { seal } from './seal.js';
 import { Pace } from './pace.js';
 
-const kMaxLoose = 32000;       // sj::kMaxLoose
+const kMaxLoose = 34000;       // sj::kMaxLoose
 const kMineSplats = 6000000;   // sj::Mine::kMemory
 const kFrame = 1000 / 60;
 

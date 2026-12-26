@@ -6,9 +6,10 @@
 <title>Snojai</title>
 <link rel="icon" href="data:,">
 <style>
+  * { touch-action: none; } /* so that quick taps and two fingers never zoom the page, wherever they land. See also game.js */
   html, body { margin: 0; height: 100%; overflow: hidden; background: #6b4594; color: #fff; font: 16px system-ui, sans-serif; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
   [hidden] { display: none !important; }
-  #view { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; display: block; }
+  #view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
   #view.aiming { cursor: none; }
   /* The picture lines up with the first frame of the opening: as tall as the window, and cut off at the sides. The numbers are from Snojai/App/Loading.mm. */
   #loading { position: fixed; inset: 0; background: #6b4594; transition: opacity 1s ease-in-out; }
@@ -31,7 +32,7 @@
   .waiting #stats, .waiting #switches, .waiting #buttons, .waiting #stick { visibility: hidden; }
   #stats { position: fixed; left: calc(12px + env(safe-area-inset-left)); top: calc(10px + env(safe-area-inset-top)); font-size: 13px; line-height: 1.5; font-variant-numeric: tabular-nums; white-space: pre-wrap; pointer-events: none; text-shadow: 0 1px 3px #301850, 0 0 8px #301850; }
   #buttons { position: fixed; right: calc(28px + env(safe-area-inset-right)); bottom: calc(36px + env(safe-area-inset-bottom)); display: grid; grid-template-columns: 88px 88px; gap: 18px; }
-  #buttons button { width: 88px; height: 88px; border: 0; border-radius: 44px; background: rgb(115 77 153 / 0.55); color: #fff; font: 600 20px system-ui, sans-serif; touch-action: none; -webkit-user-select: none; user-select: none; }
+  #buttons button { width: 88px; height: 88px; border: 0; border-radius: 44px; background: rgb(115 77 153 / 0.55); color: #fff; font: 600 20px system-ui, sans-serif; -webkit-user-select: none; user-select: none; }
   /* The canvas under it takes the touches: see controls.js. */
   #stick { --size: clamp(120px, 22vmin, 160px); position: fixed; left: calc(28px + env(safe-area-inset-left)); bottom: calc(36px + env(safe-area-inset-bottom)); width: var(--size); height: var(--size); box-sizing: border-box; border: 3px solid rgb(255 255 255 / 0.45); border-radius: 50%; background: rgb(115 77 153 / 0.35); pointer-events: none; }
   #knob { position: absolute; inset: 27%; border-radius: 50%; background: rgb(255 255 255 / 0.6); box-shadow: 0 2px 8px rgb(48 24 80 / 0.5); }

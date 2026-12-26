@@ -16,6 +16,10 @@ const touch = matchMedia('(pointer: coarse)').matches;
 const kMaxPixelHeight = touch ? 960 : 1200; // the painterly look does not need every pixel of a sharp screen. As in Render/Renderer.mm
 $('silent').textContent = touch ? 'Tap for sound' : 'Click or press a key for sound';
 
+// Safari ignores user-scalable=no, so the page also turns down zooming itself. The switches need their clicks, which this would stop.
+addEventListener('touchend', e => { if (e.cancelable && !e.target.closest?.('#switches')) e.preventDefault(); }, { passive: false });
+addEventListener('gesturestart', e => e.preventDefault(), { passive: false }); // two fingers, only in Safari
+
 // An iPad that runs out of memory closes the page without a word, and then opens it again. So the page notes down what
 // it is doing, and crosses that out when it is left in the usual way. A note that is still there means it was cut short.
 const notes = {

@@ -1,0 +1,213 @@
+// Solves a booklet again from any step onward, keeping corrected bricks where they are. Runs core.wasm; works in a browser, a worker and Node.
+//
+//   const S = await Search.load(wasmBytes);
+//   S.setParts(parts, body, run.colors);                       // as readParts() in data.js returns them
+//   for await (const r of S.resolve(run, { from, fixed, picture })) show(r);
+//
+// from:    index in run.steps of the first step to solve again
+// fixed:   Map or object, inst -> { pose, part?, color? }; a brick with pose null is taken out. Poses are in the frame of the step that adds the brick
+//          (or of step `at`, an index, if given). They are never moved. `add` puts in a brick that the run does not have, at that step.
+// picture: async (stepIndex) => { width, height, data } (RGBA), the step's picture at the solver's scale, as in run.steps[i].view
+// Each result: { index, parts: [[inst, pose]], main: [[inst, pose]] | null, left, moved: [inst], view, ms }. Leave the loop to stop.
+const KIND = { stud: 0, hole: 1, axle: 2, hinge: 3, ball: 4, fixed: 5 };
+const GROUP = 1 << 20, SLOTS = 2;
+const STUD = new Set(['open|hole', 'open|post', 'open|tube', 'stud|hole', 'stud|tube']), AXLE = new Set(['axle|cross', 'axle|socket', 'bar|clip', 'bar|cross', 'pin|socket']);
+const rad = Math.PI / 180;
+function camera(az, el) {      // rows: right, down, forward
+  const a = az * rad, e = el * rad, ca = Math.cos(a), sa = Math.sin(a), ce = Math.cos(e), se = Math.sin(e);
+  return [ca, 0, -sa, -sa * se, ce, -ca * se, sa * ce, se, ca * ce];
+}
+const mul3 = (a, b) => { const o = []; for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) o.push(a[3 * i] * b[j] + a[3 * i + 1] * b[3 + j] + a[3 * i + 2] * b[6 + j]); return o; };
+export const toCore = p => [p[0], p[1], p[2], p[4], p[5], p[6], p[8], p[9], p[10], p[3], p[7], p[11]];
+export const fromCore = m => [m[0], m[1], m[2], m[9], m[3], m[4], m[5], m[10], m[6], m[7], m[8], m[11]];
+const mul = (a, b) => { const o = []; for (let r = 0; r < 3; r++) for (let c = 0; c < 4; c++) o.push(a[4 * r] * b[c] + a[4 * r + 1] * b[4 + c] + a[4 * r + 2] * b[8 + c] + (c === 3 ? a[4 * r + 3] : 0)); return o; };
+const inverse = m => { const o = [m[0], m[4], m[8], 0, m[1], m[5], m[9], 0, m[2], m[6], m[10], 0]; for (let r = 0; r < 3; r++) o[4 * r + 3] = -(o[4 * r] * m[3] + o[4 * r + 1] * m[7] + o[4 * r + 2] * m[11]); return o; };
+export const same = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < (i % 4 === 3 ? .5 : .02));
+const ID = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
+
+// Carl's corrections (see FORMAT.md) as what resolve() needs. Missing bricks get numbers after the run's own.
+export function plan(run, fixes) {
+  const inst = run.inst.map(x => [...x]), fixed = new Map(); let from = run.steps.length;
+  const at = (s, i) => (run.steps[s].parts.find(p => p[0] === i) ?? [])[1];
+  for (const f of fixes) {
+    const k = f.index; if (f.kind === 'note' || !(k in run.steps)) continue;
+    if (f.kind === 'missing') { fixed.set(inst.length, { pose: f.pose, add: k, at: k }); inst.push([f.part, f.color]); from = Math.min(from, k); continue; }
+    if (f.kind === 'misread_piece') {
+      const id = e => typeof e === 'object' && e ? e.id : e, find = e => run.inventory.find(v => String(v.id) === String(id(e))), a = find(f.was), b = find(f.element); if (!a || !b?.part) continue;
+      for (const i of run.steps[k].new) if (run.inst[i][0] === a.part && run.inst[i][1] === a.color) fixed.set(i, { part: b.part, color: b.color }); from = Math.min(from, k); continue;
+    }
+    const i = f.inst, first = run.steps.findIndex(s => s.new.includes(i)), old = fixed.get(i) ?? {}, F = { ...old };
+    if (f.kind === 'extra') F.pose = null; else F.pose = f.pose ?? f.was;
+    if (f.new_part) F.part = f.new_part; if (f.new_color !== undefined && f.new_color !== null) F.color = f.new_color;
+    // go back to the step that added the brick, unless its section has moved since
+    let j = first >= 0 && first <= k ? first : k; if (j < k && F.pose && !run.steps[j].parts.some(([q, p]) => q !== i && at(k, q) === p)) j = k;
+    if (F.pose) F.at = j; fixed.set(i, F); from = Math.min(from, j);
+  }
+  for (const [i, f] of fixed) if (i < run.inst.length) inst[i] = [f.part ?? inst[i][0], f.color ?? inst[i][1]];
+  return { from, fixed, inst };
+}
+// Solves on from the first corrected step, or from step `from` with `state` ({ parts, main } as [[inst, pose]]) as the build before it.
+//  Yields steps in the form of run.json, with inst and poses to go with them.
+export async function* solveAgain(S, run, fixes, { picture, stop, from, state } = {}) {
+  const p = plan(run, fixes); p.from = from ?? p.from; if (p.from >= run.steps.length) return;
+  const poses = run.poses.map(x => x), key = m => m.map(v => Math.round(v * 1e4) / 1e4 + 0), known = new Map(poses.map((m, i) => [key(m).join(), i]));
+  const id = m => { const k = key(m), q = k.join(); if (!known.has(q)) { known.set(q, poses.length); poses.push(k); } return known.get(q); }, list = l => l && l.map(([i, m]) => [i, id(m)]);
+  const seen = new Set([...(state ? [...state.parts, ...(state.main ?? [])].map(x => x[0]) : []), ...run.steps.slice(0, p.from).flatMap(s => [...s.parts, ...(s.main ?? [])].map(x => x[0]))]);
+  for await (const r of S.resolve({ ...run, inst: p.inst }, { from: p.from, fixed: p.fixed, picture, state })) {
+    const s = run.steps[r.index], parts = list(r.parts), v = r.view, step = { ...s, parts, main: list(r.main), new: r.parts.map(x => x[0]).filter(i => !seen.has(i)), left: r.left == null ? null : Math.round(r.left * 1000) / 1000, alts: {}, moved: r.moved, fixed: r.parts.map(x => x[0]).filter(i => p.fixed.get(i)?.pose) };
+    delete step.conf; delete step.why; if (v) { step.view = { ...s.view, R: [...v.R], s: v.s, ox: v.ox, oy: v.oy }; step.px = r.px; }
+    step.new.forEach(i => seen.add(i)); yield { index: r.index, step, inst: p.inst, poses, ms: r.ms }; if (stop?.()) return;
+  }
+}
+
+export class Search {
+  static async load(source) {
+    const no = () => 0, imports = { wasi_snapshot_preview1: { fd_close: no, fd_seek: no, fd_write: no } };
+    const m = source instanceof WebAssembly.Module ? source : await WebAssembly.compile(source);
+    const s = new Search(); s.x = (await WebAssembly.instantiate(m, imports)).exports; s.x._initialize(); s.groups = 0; return s;
+  }
+  // Runs f with typed arrays copied into the core's memory; arrays wrapped as { out: Type, n } come back filled.
+  call(name, ...args) {
+    const x = this.x, held = [], outs = [];
+    const a = args.map(v => {
+      if (v && v.out) { const p = x.malloc(v.n * v.out.BYTES_PER_ELEMENT + 8); held.push(p); outs.push([p, v]); return p; }
+      if (!ArrayBuffer.isView(v)) return v;
+      const p = x.malloc(v.byteLength + 8); held.push(p); new Uint8Array(x.memory.buffer).set(new Uint8Array(v.buffer, v.byteOffset, v.byteLength), p); return p;
+    });
+    const r = x['core_' + name](...a), o = outs.map(([p, v]) => new v.out(x.memory.buffer.slice(p, p + v.n * v.out.BYTES_PER_ELEMENT)));
+    held.forEach(p => x.free(p)); return outs.length ? [r, ...o] : r;
+  }
+  setParts(parts, body, colors) {
+    const types = new Map(), kinds = [];
+    for (const p of parts) for (const c of p.con) { const k = c.slice(0, 3).join('|'); if (!types.has(k)) { types.set(k, kinds.length); kinds.push(c); } }
+    const n = kinds.length, fits = (p, q) => {
+      if (p[0] === 'stud' && q[0] === 'hole') return STUD.has(p[1] + '|' + q[1]);
+      if (p[0] !== q[0]) return false;
+      if (p[0] === 'axle') return AXLE.has(p[1] + '|' + q[1]);
+      return ['hinge', 'ball', 'fixed'].includes(p[0]) && p[1] === q[1] && p[2] === 'on' && q[2] === 'in';
+    };
+    const mate = new Uint8Array(n * n); for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) mate[i * n + j] = fits(kinds[i], kinds[j]) || fits(kinds[j], kinds[i]);
+    this.call('types', n, Int32Array.from(kinds, c => KIND[c[0]]), Uint8Array.from(kinds, c => (c[0] === 'hole' || c[0] === 'stud') && ['hole', 'stud', 'open'].includes(c[1])), mate);
+    const pal = new Float64Array(3600).fill(128), lite = new Uint8Array(1200), A = camera(35, 35);
+    for (const [c, v] of Object.entries(colors)) { pal.set(v.rgb, 3 * c); lite[c] = v.lite ? 1 : 0; }
+    // the left face is drawn darker than the right one
+    const sh1 = (1 - .905) / (A[0] - A[2]), up = [A[1], A[4], A[7]];
+    this.call('palette', pal, lite, new Float64Array([...up, .905 + sh1 * A[0], sh1, .965]));
+    this.index = {}; this.sym = [];
+    parts.forEach((p, id) => {
+      const N = p.tri[1] / 3, v = new Int16Array(body, p.tri[0], p.tri[1] * 6), b = new Int8Array(body, p.tri[0], p.tri[1] * 12), tri = new Float64Array(9 * N), nrm = new Float64Array(3 * N), col = new Int32Array(N), side = new Uint8Array(N); let k = 0;
+      for (let i = 0; i < N; i++) {
+        const q = []; for (let j = 0; j < 3; j++) for (let c = 0; c < 3; c++) q.push(v[(3 * i + j) * 6 + c] / 20);
+        const a = [q[3] - q[0], q[4] - q[1], q[5] - q[2]], c = [q[6] - q[0], q[7] - q[1], q[8] - q[2]], m = [a[1] * c[2] - a[2] * c[1], a[2] * c[0] - a[0] * c[2], a[0] * c[1] - a[1] * c[0]], L = Math.hypot(...m); if (L < 1e-6) continue;
+        tri.set(q, 9 * k); for (let j = 0; j < 3; j++) nrm[3 * k + j] = m[j] / L;
+        const own = v[18 * i + 3]; col[k] = own < 0 ? 16 : own; side[k] = b[36 * i + 11] ? 1 : 0; k++;
+      }
+      this.call('part', id, k, tri.subarray(0, 9 * k), nrm, col, side, p.con.length, new Float64Array(p.con.flatMap(c => [types.get(c.slice(0, 3).join('|')), ...c.slice(3)])), p.sym.length, new Float64Array(p.sym.flatMap(toCore)));
+      this.index[p.id] = id; this.sym[id] = p.sym;
+    });
+  }
+  list(A) { const ids = new Int32Array(2 * A.length + 2), M = new Float64Array(12 * A.length + 12); A.forEach((b, i) => { ids[2 * i] = b.part; ids[2 * i + 1] = b.color; M.set(toCore(b.pose), 12 * i); }); return [A.length, ids, M]; }
+  viewRow(v, base) { return new Float64Array([v.pic, ...v.R, v.s, v.ox, v.oy, v.arrows ? 1 : 0, base, v.weight ?? 1]); }
+  group(A) { const id = GROUP + this.groups++; this.call('group', id, ...this.list(A)); return id; }
+  // The view of a step together with its picture; the last two pictures are kept.
+  async see(run, s, picture) {
+    const v = run.steps[s]?.view; if (!v) return null;
+    this.held ??= []; let k = this.held.findIndex(h => h.s === s && h.run === run);
+    if (k < 0) {
+      const im = await picture(s); if (!im) return null;
+      k = this.held.length < SLOTS ? this.held.length : this.held[0].used < this.held[1].used ? 0 : 1; this.call('image', k + 1, im.height, im.width, new Uint8Array(im.data.buffer, im.data.byteOffset, im.data.byteLength)); this.held[k] = { s, run, paper: this.call('paper', k + 1) };
+    }
+    this.held[k].used = this.clock = (this.clock ?? 0) + 1; return { ...v, pic: k + 1, paper: this.held[k].paper };
+  }
+  fitness(v, A) { return this.call('fitness', this.viewRow(v, 0), ...this.list(A)); }
+  // Share of the picture that the bricks do not explain
+  unexplained(v, A) { return this.call('draw', this.viewRow({ ...v, arrows: false }, 0), ...this.list(A), 0, 0, 0) / v.paper; }
+  // For each brick: how many of its pixels show, and their error
+  pixels(v, A) {
+    const n = v.W * v.H, [, e, k] = this.call('draw', this.viewRow({ ...v, arrows: false }, 0), ...this.list(A), 0, { out: Float32Array, n }, { out: Int32Array, n }), o = A.map(() => [0, 0]);
+    for (let i = 0; i < n; i++) if (k[i] >= 0) { o[k[i]][0]++; o[k[i]][1] += e[i]; } o.forEach(x => { x[1] = Math.round(x[1] * 10) / 10; }); return o;
+  }
+  // The recorded viewpoint, unless the corrected build clearly shows from another one.
+  findView(v, A, search = true) {
+    const B = this.list(A), row = this.viewRow({ ...v, arrows: false }, 0), [f, r] = (() => { const x = this.x, p = x.malloc(row.byteLength); new Float64Array(x.memory.buffer).set(row, p >> 3); const f = this.call('refine', p, ...B, v.s * .985, v.s * 1.015), o = new Float64Array(x.memory.buffer).slice(p >> 3, (p >> 3) + 16); x.free(p); return [f, o]; })();
+    let best = { ...v, s: r[10], ox: r[11], oy: r[12], fit: f }; if (!search || f < .36 || A.length < 3) return best;
+    const cubes = CUBE(), rot = [...cubes.map(c => mul3(camera(35, 35), c)), ...cubes.map(c => mul3(camera(-35, 35), c))];
+    const [n, o] = this.call('register', v.pic, ...B, 1, new Float64Array([v.s]), rot.length, new Float64Array(rot.flat()), 4, v.s * .985, v.s * 1.015, { out: Float64Array, n: 20 });
+    if (n && o[0] < f - .06) best = { ...v, R: rot[o[1]], s: o[2], ox: o[3], oy: o[4], fit: o[0], turned: true };
+    return best;
+  }
+  // Adds units (one brick each, or a ready-made group) to a build. Returns the whole build in placing order.
+  // ahead: the next step's view, if it can help to choose.
+  place(v, A, units, ahead = null, opt = {}) {
+    const back = new Map(), nw = []; for (const u of units) { const id = u.length > 1 ? this.group(u) : u[0].part, c = u.length > 1 ? -1 : u[0].color; nw.push(id, c); }
+    const total = A.length + units.reduce((n, u) => n + u.length, 0), k = v.arrows ? 0 : 1;
+    const [n, ids, M, nr, rest] = this.call('place', ahead ? 2 : 1, new Float64Array([...this.viewRow(v, A.length), ...(ahead ? this.viewRow(ahead, A.length) : [])]), ...this.list(A), units.length, new Int32Array(nw), opt.beam ?? 10, opt.K ?? 8, 1, k, 0, 0, { out: Int32Array, n: 2 * total + 2 }, { out: Float64Array, n: 12 * total + 12 }, { out: Int32Array, n: 1 }, { out: Int32Array, n: 2 * units.length + 2 }, { out: Float64Array, n: 1 }, { out: Float64Array, n: 2 });
+    const out = []; for (let i = A.length; i < n; i++) out.push({ part: ids[2 * i], color: ids[2 * i + 1], pose: fromCore(M.slice(12 * i, 12 * i + 12)) });
+    return { added: out, left: nr[0] };
+  }
+  polish(v, A, loose) {
+    if (v.arrows || loose.filter(Boolean).length < 2) return A;
+    const x = this.x, [n, ids, M] = this.list(A), p = x.malloc(M.byteLength + 8); new Float64Array(x.memory.buffer).set(M, p >> 3); this.call('polish', this.viewRow(v, 0), n, ids, p, Uint8Array.from(loose)); const o = new Float64Array(x.memory.buffer).slice(p >> 3, (p >> 3) + 12 * n); x.free(p);
+    return A.map((b, i) => loose[i] ? { ...b, pose: fromCore(o.slice(12 * i, 12 * i + 12)) } : b);
+  }
+  async *resolve(run, { from, fixed = {}, picture, state = null, now = () => performance.now() }) {
+    const F = new Map(fixed instanceof Map ? fixed : Object.entries(fixed).map(([k, v]) => [+k, v]));
+    const brick = i => { const f = F.get(i), [p, c] = run.inst[i] ?? []; return { i, part: this.index[f?.part ?? p], color: f?.color ?? c }; };
+    const rec = l => new Map((l ?? []).map(([i, p]) => [i, run.poses[p]]));
+    let prev = from ? run.steps[from - 1] : { parts: [], main: null }, cur = rec(prev.parts), main = prev.main ? rec(prev.main) : null;
+    if (state) { cur = new Map(state.parts); main = state.main ? new Map(state.main) : null; }
+    for (const m of [cur, main]) if (m) for (const i of [...m.keys()]) { const f = F.get(i); if (f?.pose === null) m.delete(i); else if (f?.pose && f.at === undefined) m.set(i, f.pose); }
+    for (let s = from; s < run.steps.length; s++) {
+      const step = run.steps[s], t0 = now(), was = rec(prev.parts), wasMain = rec(prev.main), want = rec(step.parts), base = new Map(), units = [], moved = []; let byHand = [];
+      // which build does this step go on with?
+      const attach = !!main && !step.main, held = i => { const f = F.get(i); return f?.pose && (f.at ?? 0) <= s ? f.pose : null; }, start = !main && !!step.main && ![...want.keys()].some(i => was.has(i));
+      if (start) { main = cur; cur = new Map(); } else if (attach) { const sec = [...cur].map(([i, pose]) => ({ ...brick(i), pose })); cur = main; main = null;
+        const h = sec.find(b => F.get(b.i)?.at === s && held(b.i));      // one brick put right while its section is attached: the whole section goes with it
+        if (h) { const T = mul(held(h.i), inverse(h.pose)); byHand = sec.map(b => [b.i, b === h ? held(b.i) : mul(T, b.pose)]); } else if (sec.length) units.push(sec); }
+      const old = attach ? wasMain : start ? new Map() : was; let extra = F.size ? [...F].filter(([i, f]) => f.add === s && f.pose) : [];
+      for (const [i, p] of cur) { if (!want.has(i) && !held(i)) continue; const a = old.get(i), b = want.get(i); const f = F.get(i); base.set(i, f?.pose && f.at === s ? f.pose : !held(i) && a && b && !same(a, b) && same(a, p) ? b : p); }      // an early brick that the solver moved at this step moves again
+      for (const [i, p] of byHand) base.set(i, p);
+      const inUnit = new Set(units.flat().map(b => b.i)), fresh = [...want.keys()].filter(i => !cur.has(i) && !base.has(i) && !inUnit.has(i) && F.get(i)?.pose !== null);
+      const pinned = new Set(); for (const i of fresh) { const p = held(i); if (p) { base.set(i, p); pinned.add(i); } } for (const [i, f] of extra) base.set(i, f.pose);
+      const todo = fresh.filter(i => !pinned.has(i)), order = [...want.keys()];
+      for (const [a, n] of step.units ?? []) { if (n < 2) continue; const u = order.slice(a, a + n); if (u.every(i => todo.includes(i))) { units.push(u.map(i => ({ ...brick(i), pose: want.get(i) }))); u.forEach(i => todo.splice(todo.indexOf(i), 1)); } }
+      if (!base.size) { const f = todo.length ? [todo.shift()] : units.length ? units.shift().map(b => b.i) : []; f.forEach(i => base.set(i, want.get(i))); }
+      todo.forEach(i => units.push([{ ...brick(i), pose: want.get(i) }]));
+      const nBase = [...base].map(([i, pose]) => ({ ...brick(i), pose })); let view = await this.see(run, s, picture), left = step.left;
+      if (view && nBase.length) {
+        view = this.findView(view, nBase);
+        if (units.length) {
+          let ahead = null; const nx = run.steps[s + 1];      // the next picture often shows better where a brick went, but it must not make this one fit worse
+          if (nx?.view && !nx.view.arrows && !view.arrows && !!nx.main === !!step.main && nx.parts.some(([i]) => base.has(i))) { ahead = await this.see(run, s + 1, picture); if (ahead) { ahead = this.findView(ahead, nBase, false); ahead = ahead.fit < Math.min(.42, view.fit + .06) ? { ...ahead, weight: .7 } : null; } }
+          let r = this.place(view, nBase, units, ahead);
+          for (let k = 0; k < 2 && !view.arrows; k++) {      // line the finished step up with its picture and place once more
+            const w = this.findView(view, [...nBase, ...r.added], false); if (w.s === view.s && Math.abs(w.ox - view.ox) < .3 && Math.abs(w.oy - view.oy) < .3) break;
+            const before = this.unexplained(view, [...nBase, ...r.added]), q = this.place(w, nBase, units, ahead); if (q.left > r.left || this.unexplained(w, [...nBase, ...q.added]) > before) break;
+            view = w; r = q;
+          }
+          if (ahead) { const q = this.place(view, nBase, units), u = a => this.unexplained(view, [...nBase, ...a.added]); if (q.left <= r.left && u(r) > u(q) + .006) r = q; }
+          const spare = units.map(u => u); let A = [...nBase], loose = nBase.map(() => false);
+          for (let k = 0; k < r.added.length;) {          // which unit is this?
+            const j = spare.findIndex(u => u.every((b, m) => r.added[k + m] && r.added[k + m].part === b.part && r.added[k + m].color === b.color)); if (j < 0) { k++; continue; }
+            const c = spare.map((u, q) => q).filter(q => spare[q].length === spare[j].length && spare[q].every((b, m) => b.part === spare[j][m].part && b.color === spare[j][m].color)), at = r.added[k].pose, q = c.find(q => this.alike(spare[q][0], at)) ?? j, u = spare.splice(q, 1)[0];
+            u.forEach((b, m) => { A.push({ ...b, pose: r.added[k + m].pose }); loose.push(u.length === 1); }); k += u.length;
+          }
+          A = this.polish(view, A, loose); base.clear(); A.forEach(b => base.set(b.i, b.pose));
+        }
+        left = this.unexplained(view, [...base].map(([i, pose]) => ({ ...brick(i), pose })));
+      } else for (const u of units) for (const b of u) base.set(b.i, b.pose);
+      for (const [i, p] of base) { const b = want.get(i); if (!b || !this.alike({ ...brick(i), pose: b }, p)) moved.push(i); }
+      cur = base; prev = step;
+      yield { index: s, parts: [...cur], main: main ? [...main] : null, left, px: view ? this.pixels(view, [...cur].map(([i, pose]) => ({ ...brick(i), pose }))) : [], recorded: step.left, moved, view, ms: now() - t0 };
+    }
+  }
+  alike(b, pose) { return (this.sym[b.part] ?? [ID]).some(y => same(mul(b.pose, y), pose)); }
+}
+let cube = null;
+function CUBE() {      // the 24 ways to turn a cube
+  if (cube) return cube; cube = [];
+  for (const p of [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]) for (let k = 0; k < 8; k++) {
+    const m = new Array(9).fill(0); for (let r = 0; r < 3; r++) m[3 * r + p[r]] = k >> r & 1 ? -1 : 1;
+    if (m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6]) > 0) cube.push(m);
+  } return cube;
+}

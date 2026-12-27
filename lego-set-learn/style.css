@@ -54,3 +54,5 @@ dialog ul { padding: 0; margin: 8px 0; list-style: none; } dialog li { display: 
 @media (max-height: 480px) { #panel { height: 104px; } header { padding: 3px 10px; } button, select { min-height: 34px; } #strip { height: 30px; } }
 @media (min-width: 900px) and (min-height: 600px) { #panel { height: 210px; } }
 #panel .tip { font-weight: 600; color: var(--act); font-size: 14px; }
+#again { display: flex; align-items: center; gap: 8px; padding: 0 10px 6px; font-size: 14px; } #again span { flex: 1; } #again button { min-height: 36px; padding: 3px 12px; }
+#strip .wait { background-image: repeating-linear-gradient(135deg, transparent 0 3px, rgb(255 255 255 / .75) 3px 6px); }

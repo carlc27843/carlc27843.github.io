@@ -1,6 +1,7 @@
 import { loadSet, mul, inverse, near } from './data.js';
 import { Renderer } from './render.js';
 import { Solver } from './solver.js';
+import { Again } from './again.js';
 import { Book, saved, save, sha256 } from './book.js';
 
 const $ = id => document.getElementById(id);
@@ -14,12 +15,14 @@ const level = p => p == null ? 'none' : p >= 0.85 ? 'sure' : p >= 0.6 ? 'check' 
 const rating = { sure: 'High confidence', check: 'Medium confidence', bad: 'Low confidence', none: 'Not rated' };
 const word = { sure: 'Sure', check: 'Check this', bad: 'Probably wrong', none: 'Not rated' };
 
-let index, gpu, core, S = null, k = 0, sel = null, mode = 'step', spot = null, showMain = false, fade = true, cam = null, atHome = true, book = null, job = 0;
+let index, gpu, core, S = null, k = 0, sel = null, mode = 'step', spot = null, showMain = false, fade = true, cam = null, atHome = true, book = null, job = 0, again = null;
 let edits = null;            // { bricks: {inst: {...}}, added: [...], reads: {...}, ok: {...}, notes: {...} }
-const step = () => S.run.steps[k];
+// A step as shown: solved again after a correction, or as recorded. Entries that were solved again say which corrections are in them.
+const at = i => again?.step(i) ?? { s: S.run.steps[i], inst: S.run.inst, poses: S.run.poses };
+const step = () => at(k).s;
 const color = c => S.run.colors[c]?.name ?? `colour ${c}`;
 const title = part => S.parts[part].name;
-const keep = () => { try { localStorage.setItem('fixes-' + S.run.set, JSON.stringify(edits)); } catch {} count(); };
+const keep = () => { try { localStorage.setItem('fixes-' + S.run.set, JSON.stringify(edits)); } catch {} count(); if (again?.update(solverFixes())) { if (book) again.start(); else again.stop(); } };
 const blank = () => ({ bricks: {}, added: [], reads: {}, ok: {}, notes: {} });
 
 // ---- The model at a step, with the person's corrections applied ----
@@ -27,20 +30,22 @@ const poseAt = (i, inst) => { const s = S.run.steps[i], f = L => L?.find(x => x[
 // A pose set at step `from` moves along when the section it belongs to is attached elsewhere.
 const carry = (pose, inst, from, to) => { const a = poseAt(from, inst), b = poseAt(to, inst); return a && b && !near(a, b, 0.01) ? mul(mul(b, inverse(a)), pose) : pose; };
 function bricks(i = k, main = showMain) {
-  const s = S.run.steps[i], list = main && s.main ? s.main : s.parts, fresh = new Set(s.new), out = [];
+  const a = at(i), s = a.s, N = S.run.inst.length, list = main && s.main ? s.main : s.parts, fresh = new Set(s.new), out = [], done = (id, now) => a.fixes?.[id] === now?.json;
   for (const [inst, p] of list) {
-    const e = edits.bricks[inst]; if (e?.removed) continue;
-    let [part, col] = S.run.inst[inst], pose = S.run.poses[p]; if (e?.part) [part, col] = [e.part, e.color];
-    if (e?.pose) pose = carry(e.pose, inst, e.step, i);
-    out.push({ key: String(inst), part: S.index[part], color: col, pose, fresh: fresh.has(inst), conf: s.conf?.[inst] ?? S.first[inst], fixed: !!e });
+    const key = inst < N ? String(inst) : a.ids[inst - N], add = inst < N ? null : edits.added.find(x => x.id === key), e = add ?? edits.bricks[key]; if (e?.removed) continue;
+    let [part, col] = a.inst[inst], pose = a.poses[p];
+    if (e && !done(add ? key : 'b' + key, again?.fixes.find(f => f.id === (add ? key : 'b' + key)))) { if (e.part) [part, col] = [e.part, e.color]; if (e.pose) pose = add ? e.pose : carry(e.pose, inst, e.step, i); }
+    out.push({ key, part: S.index[part], color: col, pose, fresh: fresh.has(inst), conf: add ? null : confOf(inst, i), fixed: !!e, added: !!add });
   }
-  for (const a of edits.added) if (a.step <= i && (a.anchor == null || list.some(x => x[0] === a.anchor)))
-    out.push({ key: a.id, part: S.index[a.part], color: a.color, pose: a.anchor == null ? a.pose : carry(a.pose, a.anchor, a.step, i), fresh: a.step === i, conf: null, fixed: true, added: true });
+  for (const x of edits.added) if (x.step <= i && !(a.fixes && x.id in a.fixes) && (x.anchor == null || list.some(y => y[0] === x.anchor)))
+    out.push({ key: x.id, part: S.index[x.part], color: x.color, pose: x.anchor == null ? x.pose : carry(x.pose, x.anchor, x.step, i), fresh: x.step === i, conf: null, fixed: true, added: true });
   return out;
 }
+const addedAt = inst => S.run.steps.findIndex((_, i) => at(i).s.new.includes(inst));
+function confOf(inst, i) { const s = at(i).s; if (s.conf?.[inst] != null) return s.conf[inst]; const j = S.born[inst]; return j == null ? null : again?.step(j) ? again.step(j).s.conf[inst] ?? null : S.first[inst]; }
 const find = key => bricks().find(b => b.key === key);
-function stepScore(i) { const s = S.run.steps[i], c = s.new.map(n => s.conf?.[n]).filter(x => x != null); return c.length ? c.reduce((a, b) => a + b, 0) / c.length : null; }
-const doubtful = i => S.run.steps[i].new.filter(n => (S.run.steps[i].conf?.[n] ?? 1) < 0.6 && !edits.bricks[n]).length;
+function stepScore(i) { const s = at(i).s, c = s.new.map(n => s.conf?.[n]).filter(x => x != null); return c.length ? c.reduce((a, b) => a + b, 0) / c.length : null; }
+const doubtful = i => at(i).s.new.filter(n => (at(i).s.conf?.[n] ?? 1) < 0.6 && !edits.bricks[n]).length;
 
 // ---- Model view ----
 const canvas = $('view');
@@ -157,7 +162,7 @@ touch($('model'), {
 // ---- Checking spots against the page (C++ core) ----
 async function ready() {        // puts this step's picture into the solver; false if it cannot be used here
   const v = step().view; if (!core || !book || !v || v.arrows || showMain) return false;
-  const tag = S.run.set + ':' + k; if (core.tag !== tag) { const pic = await book.picture(v); if (tag !== S.run.set + ':' + k) return false; core.setPicture(pic, v); core.tag = tag; } return true;
+  if (core.view !== v) { const c = core, pic = await book.picture(v); if (step().view !== v || core !== c) return false; core.setPicture(pic, v); core.view = v; } return true;
 }
 function fitOf(part, col, pose, key) { core.setModel([...bricks().filter(b => b.key !== key), { part, color: col, pose }]); return 1 - core.unexplained(); }
 async function startSpot(key, part, col, pose, why) {
@@ -170,7 +175,7 @@ async function startSpot(key, part, col, pose, why) {
     }
   } catch (e) { console.error(e); }
   if (mine !== job || !spot) return;
-  if (!list.length && why !== 'piece') list = (step().alts?.[key] ?? []).filter(a => !a[2]).map(a => ({ pose: S.run.poses[a[1]] }));
+  if (!list.length && why !== 'piece') list = (step().alts?.[key] ?? []).filter(a => !a[2]).map(a => ({ pose: at(k).poses[a[1]] }));
   const same = (a, b) => S.parts[S.index[part]].sym.some(y => near(mul(a, y), b, 1.5));
   if (pose) list = list.filter(r => !same(r.pose, pose));
   spot.list = list; spot.busy = false; if (spot.fit == null) spot.fit = spot.fit0; if (!pose) go(0);
@@ -250,9 +255,9 @@ function panel() {
   }
   if (mode === 'brick' && sel) {
     const b = find(sel); if (!b) { sel = null; mode = 'step'; return panel(); }
-    const part = S.parts[b.part].id, l = level(b.conf), first = S.run.steps.find(x => x.new.includes(+sel));
+    const part = S.parts[b.part].id, l = level(b.conf), first = b.added ? null : at(addedAt(+sel)).s;
     p.replaceChildren(h('div', { class: 'row' }, h('h2', {}, title(b.part), h('div', { class: 'small' }, `${color(b.color)}${first ? `, added in step ${first.no}` : ''}`)), btn('Done', () => { sel = null; mode = 'step'; panel(); redraw(); })),
-      h('div', {}, b.fixed ? [h('b', { class: 'sure' }, b.added ? 'You added this brick' : 'You corrected this brick'), h('span', { class: 'small' }, ' Later steps keep it there, but are not solved again yet.')] : [h('b', { class: l }, rating[l]), h('span', { class: 'small' }, reason(+sel, first))]),
+      h('div', {}, b.fixed ? [h('b', { class: 'sure' }, b.added ? 'You added this brick' : 'You corrected this brick'), h('span', { class: 'small' }, ' Later steps keep it there.')] : [h('b', { class: l }, rating[l]), h('span', { class: 'small' }, first?.moved?.includes(+sel) ? ': it moved when I solved this step again.' : reason(+sel, S.run.steps[S.born[+sel]]))]),
       h('div', { class: 'row' }, btn('Wrong spot', () => startSpot(sel, part, b.color, b.pose, 'spot'), b.fixed ? '' : 'main'), btn('Wrong piece', () => choose('Which piece is it?', v => startSpot(sel, v.part, v.color, b.pose, 'piece'))),
         btn('Shouldn’t be here', () => { if (b.added) edits.added = edits.added.filter(a => a.id !== sel); else edits.bricks[sel] = { step: k, removed: true }; delete edits.ok[k]; sel = null; mode = 'step'; keep(); panel(); redraw(); strip(); }), b.fixed && !b.added && btn('Undo my fix', () => { delete edits.bricks[sel]; keep(); panel(); redraw(); strip(); })));
     return;
@@ -264,7 +269,26 @@ function panel() {
     stuck ? h('div', { class: 'small bad' }, `I found no spot for ${say(stuck, 'piece')}: ${s.skipped.map(x => x[0]).join(', ')}`) : '',
     h('div', { class: 'row' }, h('button', { class: edits.ok[k] ? '' : 'main', 'aria-pressed': String(!!edits.ok[k]), onclick: () => { if (edits.ok[k]) delete edits.ok[k]; else edits.ok[k] = true; keep(); strip(); if (edits.ok[k] && k < S.run.steps.length - 1) goStep(k + 1); else panel(); } }, edits.ok[k] ? '✓ Marked right' : 'All right'),
       btn('Brick missing', () => choose('Which piece is missing?', v => startSpot('m' + Date.now().toString(36), v.part, v.color, null, 'missing'), [...new Set(s.reads.map((r, i) => edits.reads[k + ':' + i] ?? r.inv))])), btn(edits.notes[k] ? 'Edit note' : 'Note', note), next >= 0 && btn('Next doubt ›', () => goStep(next))),
+    s.moved ? h('div', { class: 'small' }, solvedAgain()) : '',
     h('div', { class: 'small' }, 'Tap a brick or a piece to correct it. ', h('a', { href: '#', onclick: about }, 'About')));
+}
+function solvedAgain() {
+  const e = at(k), pct = x => Math.round((1 - x) * 100) + '%', n = e.s.new.filter(i => e.s.moved.includes(i)).length;
+  return `Solved again after your fix: ${n ? `${say(n, 'new brick')} moved` : 'no new brick moved'}` + (e.s.left != null && e.left0 != null ? `, explains ${pct(e.s.left)} of the picture (was ${pct(e.left0)}).` : '.');
+}
+// The line above the panes that says how far solving again has come.
+function progress() {
+  const b = $('again'), show = (text, ...buttons) => { b.hidden = false; b.replaceChildren(h('span', {}, text), ...buttons); }, n = again?.todo() ?? 0;
+  if (again?.running) show(`Solving step ${S.run.steps[Math.min(again.now, S.run.steps.length - 1)].no} again, ${n} to go`, btn('Stop', () => again.stop()));
+  else if (again?.error) show(`Solving again stopped: ${again.error}`, btn('Try again', () => again.start()));
+  else if (n && !book) show('Open the booklet and I can solve later steps again with your fixes.');
+  else if (n) show(`${say(n, 'step')} not solved again yet`, btn('Solve again', () => again.start(), 'main'));
+  else if (again?.report?.done) show(`Solved ${say(again.report.steps, 'step')} again, ${say(again.report.moved.size, 'brick')} moved`, btn('OK', () => { again.report = null; progress(); }));
+  else b.hidden = true;
+}
+function solved(i) {       // a step came back, or solving started or ended
+  progress(); if (i == null) { strip(); if (mode === 'step') panel(); redraw(); return; } strip(); if (i !== k) return;
+  if (spot) spot.rest = spot.places = null; else { if (sel && !find(sel)) { sel = null; mode = 'step'; } if (atHome) home(); panel(); } redraw();
 }
 function reason(inst, first) {
   if (!first?.why?.[inst]) return ''; const w = first.why[inst], t = []; if (w.includes('h')) t.push('hardly visible in the picture'); if (w.includes('m')) t.push('the picture there doesn’t match well'); if (w.includes('r')) t.push('another spot fits nearly as well'); if (w.includes('s')) t.push('the whole step fits poorly'); if (w.includes('t')) t.push('two viewing angles fitted, so it may be on the wrong side'); return t.length ? ': ' + t.join('; ') : '';
@@ -275,7 +299,7 @@ function score() {
   $('other').hidden = !s.main; $('other').textContent = showMain ? 'This section' : 'Main build'; $('home').disabled = !s.view; $('compare').hidden = !book || !s.view || showMain; $('only').setAttribute('aria-pressed', String(fade));
 }
 function strip() {
-  $('strip').replaceChildren(...S.run.steps.map((s, i) => { const c = stepScore(i), l = edits.ok[i] ? 'sure' : level(c); return h('span', { class: l + (i === k ? ' now' : ''), role: 'listitem', title: `Step ${s.no}`, style: `height:${c == null ? 30 : 30 + 65 * Math.max((c - 0.4) / 0.6, 0)}%` }); }));
+  $('strip').replaceChildren(...S.run.steps.map((s, i) => { const c = stepScore(i), wait = again?.sum(i) && !again.valid(i), l = edits.ok[i] ? 'sure' : level(c); return h('span', { class: l + (i === k ? ' now' : '') + (wait ? ' wait' : ''), role: 'listitem', title: `Step ${s.no}`, style: `height:${c == null ? 30 : 30 + 65 * Math.max((c - 0.4) / 0.6, 0)}%` }); }));
   $('prev').disabled = k === 0; $('next').disabled = k === S.run.steps.length - 1;
 }
 function choose(question, done, first = []) {
@@ -300,12 +324,14 @@ const count = () => { $('review').textContent = `Fixes: ${total()}`; };
 function fixes() {
   const no = i => S.run.steps[i].no, name = (p, c) => `${color(c)} ${S.parts[S.index[p]]?.name ?? p}`, out = [], r = p => p.map(x => +x.toFixed(3));
   for (const [id, e] of Object.entries(edits.bricks)) { const [p, c] = S.run.inst[id], was = poseAt(e.step, +id), kind = e.removed ? 'extra' : e.part ? (e.part === p ? 'wrong_colour' : 'wrong_part') : 'wrong_place';
-    out.push({ i: e.step, text: `${name(p, c)}: ` + (e.removed ? 'should not be here' : e.part ? `is really ${name(e.part, e.color)}` : 'is in the wrong spot'), undo: () => delete edits.bricks[id], data: { step: no(e.step), index: e.step, kind, inst: +id, part: p, color: c, was, ...(e.part && { new_part: e.part, new_color: e.color }), ...(e.pose && { pose: r(e.pose) }) } }); }
-  for (const a of edits.added) out.push({ i: a.step, text: `${name(a.part, a.color)}: missing`, undo: () => edits.added = edits.added.filter(x => x !== a), data: { step: no(a.step), index: a.step, kind: 'missing', part: a.part, color: a.color, pose: r(a.pose), anchor: a.anchor } });
-  for (const [id, j] of Object.entries(edits.reads)) { const [i, n] = id.split(':').map(Number), q = S.run.steps[i].reads[n]; out.push({ i, text: `Read ${S.run.inventory[q.inv].name}, but it is ${S.run.inventory[j].name}`, undo: () => delete edits.reads[id], data: { step: no(i), index: i, kind: 'misread_piece', read: n, page: S.run.steps[i].page, bbox: q.bbox, was: S.run.inventory[q.inv].id, element: S.run.inventory[j].id } }); }
+    out.push({ id: 'b' + id, i: e.step, text: `${name(p, c)}: ` + (e.removed ? 'should not be here' : e.part ? `is really ${name(e.part, e.color)}` : 'is in the wrong spot'), undo: () => delete edits.bricks[id], data: { step: no(e.step), index: e.step, kind, inst: +id, part: p, color: c, was, ...(e.part && { new_part: e.part, new_color: e.color }), ...(e.pose && { pose: r(e.pose) }) } }); }
+  for (const a of edits.added) out.push({ id: a.id, i: a.step, text: `${name(a.part, a.color)}: missing`, undo: () => edits.added = edits.added.filter(x => x !== a), data: { step: no(a.step), index: a.step, kind: 'missing', part: a.part, color: a.color, pose: r(a.pose), anchor: a.anchor } });
+  for (const [id, j] of Object.entries(edits.reads)) { const [i, n] = id.split(':').map(Number), q = S.run.steps[i].reads[n]; out.push({ id: 'r' + id, i, text: `Read ${S.run.inventory[q.inv].name}, but it is ${S.run.inventory[j].name}`, undo: () => delete edits.reads[id], data: { step: no(i), index: i, kind: 'misread_piece', read: n, page: S.run.steps[i].page, bbox: q.bbox, was: S.run.inventory[q.inv].id, element: S.run.inventory[j].id } }); }
   for (const [i, t] of Object.entries(edits.notes)) out.push({ i: +i, text: `Note: ${t}`, undo: () => delete edits.notes[i], data: { step: no(i), index: +i, kind: 'note', text: t } });
   return out.sort((a, b) => a.i - b.i);
 }
+// The same corrections for solving again on this device.
+const solverFixes = () => fixes().filter(x => x.id).map(x => ({ id: x.id, data: x.data }));
 function message() {
   const f = fixes(), ok = Object.keys(edits.ok).map(i => S.run.steps[i].no), json = { format: 'lego-set-learn fixes 1', set: S.run.set, solver: S.run.solver, recorded: S.run.recorded, right_steps: ok, fixes: f.map(x => x.data) };
   return `Corrections for ${S.run.title} (${S.run.set})\n${f.map(x => `- Step ${x.data.step}: ${x.text}`).join('\n') || '- No fixes'}${ok.length ? `\nSteps marked right: ${ok.join(', ')}` : ''}\n\n\`\`\`json\n${JSON.stringify(json)}\n\`\`\``;
@@ -322,12 +348,13 @@ function send() {
 // ---- Moving about ----
 function goStep(i) { if (i < 0 || i >= S.run.steps.length) return; k = i; job++; sel = null; spot = null; mode = 'step'; showMain = false; atHome = true; home(); strip(); panel(); redraw(); showPage().catch(console.error); try { localStorage.setItem('step-' + S.run.set, k); } catch {} }
 async function openSet(id) {
-  const data = await loadSet('sets/' + id); S = data; S.first = {}; for (const s of S.run.steps) for (const [i, c] of Object.entries(s.conf ?? {})) S.first[i] ??= c;
+  const data = await loadSet('sets/' + id); if (again) { again.close(); again.changed = () => {}; again = null; } S = data; S.first = {}; S.born = {}; S.run.steps.forEach((s, i) => s.new.forEach(n => S.born[n] ??= i)); for (const s of S.run.steps) for (const [i, c] of Object.entries(s.conf ?? {})) S.first[i] ??= c;
   edits = blank(); try { edits = { ...edits, ...JSON.parse(localStorage.getItem('fixes-' + id) ?? '{}') }; k = Math.min(+(localStorage.getItem('step-' + id) ?? 0) || 0, S.run.steps.length - 1); localStorage.setItem('set', id); } catch { k = 0; }
+  again = new Again(S, { picture: v => { if (!book) throw new Error('the booklet is closed'); return book.picture(v); }, changed: solved }); again.update(solverFixes());
   thumbs.clear(); book = null; paper = null; core = null; gpu?.setSet(S, S.run.colors); $('sets').value = id; count();
-  const info = index.find(s => s.set === id); $('openText').textContent = `${S.run.title} (${id}), ${S.run.booklet.pages} pages.`; $('pdfLink').href = info.booklet; goStep(k);
+  const info = index.find(s => s.set === id); $('openText').textContent = `${S.run.title} (${id}), ${S.run.booklet.pages} pages.`; $('pdfLink').href = info.booklet; goStep(k); again.restore().then(() => { if (S === data && !again.running) { goStep(k); progress(); } }).catch(console.error);
   Solver.load(await (await fetch('core.wasm')).arrayBuffer()).then(c => { if (S !== data) return; c.setParts(S, S.run.colors); core = c; }).catch(console.error);
-  const buf = await saved(id); if (buf && S === data) { book = await Book.open(buf).catch(() => null); goStep(k); }
+  const buf = await saved(id); if (buf && S === data) { const b = await Book.open(buf).catch(() => null); if (S !== data) return; book = b; goStep(k); progress(); }
 }
 async function chooseFile(file) {
   if (!file) return; const note = $('openNote'), data = S; note.textContent = 'Opening…'; note.classList.remove('bad');
@@ -336,7 +363,7 @@ async function chooseFile(file) {
     if (known && known.set !== S.run.set) { await save(known.set, buf); return openSet(known.set); }
     const b = await Book.open(buf); if (S !== data) return;
     if (hash !== S.run.booklet.sha256 && b.pages !== S.run.booklet.pages) throw new Error(`That PDF has ${b.pages} pages, but this booklet has ${S.run.booklet.pages}. Is it another set?`);
-    await save(S.run.set, buf); book = b; goStep(k);
+    await save(S.run.set, buf); book = b; goStep(k); progress();
   } catch (e) { note.textContent = e.message; note.classList.add('bad'); }
 }
 $('file').onchange = e => { chooseFile(e.target.files[0]); e.target.value = ''; };

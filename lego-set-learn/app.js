@@ -1,0 +1,322 @@
+import { loadSet, mul, inverse, near } from './data.js';
+import { Renderer } from './render.js';
+import { Solver } from './solver.js';
+import { Book, saved, save, sha256 } from './book.js';
+
+const $ = id => document.getElementById(id);
+function h(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) if (k.startsWith('on')) e[k] = v; else if (k === 'class') e.className = v; else if (v === true) e.setAttribute(k, ''); else if (v !== false && v != null) e.setAttribute(k, v);
+  e.append(...kids.flat().filter(x => x != null && x !== false)); return e;
+}
+const say = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+const level = p => p == null ? 'none' : p >= 0.85 ? 'sure' : p >= 0.6 ? 'check' : 'bad';
+const rating = { sure: 'High confidence', check: 'Medium confidence', bad: 'Low confidence', none: 'Not rated' };
+const word = { sure: 'Sure', check: 'Check this', bad: 'Probably wrong', none: 'Not rated' };
+
+let index, gpu, core, S = null, k = 0, sel = null, mode = 'step', spot = null, showMain = false, fade = true, cam = null, atHome = true, book = null, job = 0;
+let edits = null;            // { bricks: {inst: {...}}, added: [...], reads: {...}, ok: {...}, notes: {...} }
+const step = () => S.run.steps[k];
+const color = c => S.run.colors[c]?.name ?? `colour ${c}`;
+const title = part => S.parts[part].name;
+const keep = () => { try { localStorage.setItem('fixes-' + S.run.set, JSON.stringify(edits)); } catch {} count(); };
+const blank = () => ({ bricks: {}, added: [], reads: {}, ok: {}, notes: {} });
+
+// ---- The model at a step, with the person's corrections applied ----
+const poseAt = (i, inst) => { const s = S.run.steps[i], f = L => L?.find(x => x[0] === inst), x = f(s.parts) ?? f(s.main); return x && S.run.poses[x[1]]; };
+// A pose set at step `from` moves along when the section it belongs to is attached elsewhere.
+const carry = (pose, inst, from, to) => { const a = poseAt(from, inst), b = poseAt(to, inst); return a && b && !near(a, b, 0.01) ? mul(mul(b, inverse(a)), pose) : pose; };
+function bricks(i = k, main = showMain) {
+  const s = S.run.steps[i], list = main && s.main ? s.main : s.parts, fresh = new Set(s.new), out = [];
+  for (const [inst, p] of list) {
+    const e = edits.bricks[inst]; if (e?.removed) continue;
+    let [part, col] = S.run.inst[inst], pose = S.run.poses[p]; if (e?.part) [part, col] = [e.part, e.color];
+    if (e?.pose) pose = carry(e.pose, inst, e.step, i);
+    out.push({ key: String(inst), part: S.index[part], color: col, pose, fresh: fresh.has(inst), conf: s.conf?.[inst] ?? S.first[inst], fixed: !!e });
+  }
+  for (const a of edits.added) if (a.step <= i && (a.anchor == null || list.some(x => x[0] === a.anchor)))
+    out.push({ key: a.id, part: S.index[a.part], color: a.color, pose: a.anchor == null ? a.pose : carry(a.pose, a.anchor, a.step, i), fresh: a.step === i, conf: null, fixed: true, added: true });
+  return out;
+}
+const find = key => bricks().find(b => b.key === key);
+function stepScore(i) { const s = S.run.steps[i], c = s.new.map(n => s.conf?.[n]).filter(x => x != null); return c.length ? c.reduce((a, b) => a + b, 0) / c.length : null; }
+const doubtful = i => S.run.steps[i].new.filter(n => (S.run.steps[i].conf?.[n] ?? 1) < 0.6 && !edits.bricks[n]).length;
+
+// ---- Model view ----
+const canvas = $('view');
+let dirty = false; const redraw = () => { if (!dirty) { dirty = true; requestAnimationFrame(() => { dirty = false; paint(); }); } };
+function paint() {
+  if (!gpu || !S) return;
+  const d = Math.min(devicePixelRatio || 1, 3), w = Math.round(canvas.clientWidth * d), ht = Math.round(canvas.clientHeight * d); if (!w || !ht) return;
+  if (canvas.width !== w || canvas.height !== ht) { canvas.width = w; canvas.height = ht; if (atHome) home(); }
+  if (!cam) home();
+  const list = shown().map(b => ({ ...b, ...style(b) }));
+  gpu.draw(canvas, list, { R: cam.R, s: cam.s * d, x: cam.x * d, y: cam.y * d }, 1.15 * d);
+}
+function shown() {
+  const list = bricks(); if (!spot) return list;
+  const i = list.findIndex(b => b.key === spot.key); if (!spot.pose) return list; const b = { key: spot.key, part: S.index[spot.part], color: spot.color, pose: spot.pose, fresh: true, moving: true };
+  if (i >= 0) list[i] = b; else list.push(b); return list;
+}
+function style(b) {
+  if (b.key === sel || b.moving) return { line: [0.03, 0.4, 0.95], width: 2.6 };
+  const old = fade && !b.fresh && !showMain, l = b.fresh && !b.fixed ? level(b.conf) : 'sure';
+  if (l === 'bad') return { line: [0.85, 0.12, 0.08], width: 2.2 };
+  if (l === 'check') return { line: [0.9, 0.5, 0], width: 1.9 };
+  return { fade: old ? 0.62 : 0 };
+}
+// The booklet's own angle, fitted to the pane.
+function home() {
+  const w = canvas.clientWidth, ht = canvas.clientHeight, v = !showMain && step().view, top = 38, foot = 48; if (!w || !ht) return;
+  if (v) { const g = Math.min((w - 16) / v.W, (ht - top - foot) / v.H), x = (w - v.W * g) / 2, y = top + (ht - top - foot - v.H * g) / 2; cam = { R: [...v.R], s: v.s * g, x: x + v.ox * g, y: y + v.oy * g, box: [x, y, v.W * g, v.H * g] }; }
+  else {
+    const R = step().view?.R ?? S.run.steps.find(s => s.view)?.view.R ?? [0.81915, 0, -0.57358, -0.32899, 0.81915, -0.46985, 0.46985, 0.57358, 0.67101]; let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+    for (const b of bricks()) { const m = b.pose, x = R[0] * m[3] + R[1] * m[7] + R[2] * m[11], y = R[3] * m[3] + R[4] * m[7] + R[5] * m[11]; x0 = Math.min(x0, x - 30); x1 = Math.max(x1, x + 30); y0 = Math.min(y0, y - 30); y1 = Math.max(y1, y + 30); }
+    if (x1 < x0) { x0 = y0 = -40; x1 = y1 = 40; }
+    const s = Math.min((w - 16) / (x1 - x0), (ht - top - foot) / (y1 - y0), 5); cam = { R: [...R], s, x: w / 2 - s * (x0 + x1) / 2, y: top + (ht - top - foot) / 2 - s * (y0 + y1) / 2 };
+  }
+  atHome = true;
+}
+const eye = (R, p) => [0, 1, 2].map(r => R[3 * r] * p[0] + R[3 * r + 1] * p[1] + R[3 * r + 2] * p[2]);
+const middle = () => { const b = bricks(), n = b.length || 1; return [3, 7, 11].map(i => b.reduce((a, x) => a + x.pose[i], 0) / n); };
+const upAxis = R => [0, 1, 2].reduce((a, j) => Math.abs(R[3 + j]) > Math.abs(R[3 + a]) ? j : a, 0);
+function orbit(dx, dy) {
+  const c = middle(), a = eye(cam.R, c), px = a[0] * cam.s + cam.x, py = a[1] * cam.s + cam.y, u = upAxis(cam.R), sg = Math.sign(cam.R[3 + u]), t = dx * 0.009 * sg, R = cam.R, j = (u + 1) % 3, l = (u + 2) % 3, C = Math.cos(t), N = Math.sin(t);
+  for (let r = 0; r < 3; r++) { const p = R[3 * r + j], q = R[3 * r + l]; R[3 * r + j] = p * C + q * N; R[3 * r + l] = -p * N + q * C; }
+  const e = dy * 0.009, Ce = Math.cos(e), Ne = Math.sin(e), tilt = R[3 + u] * sg * Ce - R[6 + u] * sg * Ne;
+  if (tilt > 0.05) for (let i = 0; i < 3; i++) { const p = R[3 + i], q = R[6 + i]; R[3 + i] = p * Ce - q * Ne; R[6 + i] = p * Ne + q * Ce; }
+  const b = eye(R, c); cam.x = px - b[0] * cam.s; cam.y = py - b[1] * cam.s; atHome = false; redraw();
+}
+function zoom(o, x, y, f, min, max) { f = Math.min(Math.max(f, min / o.s), max / o.s); o.x = x - (x - o.x) * f; o.y = y - (y - o.y) * f; o.s *= f; }
+// One finger turns or slides, two fingers zoom and slide, a tap picks.
+function touch(el, { one, two, tap }) {
+  const P = new Map(); let moved = 0, many = false; const at = e => { const r = el.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  el.addEventListener('pointerdown', e => { if (e.target.closest('button, a, label, .card')) return; el.setPointerCapture(e.pointerId); if (!P.size) { moved = 0; many = false; } P.set(e.pointerId, at(e)); if (P.size > 1) many = true; });
+  el.addEventListener('pointermove', e => {
+    const a = P.get(e.pointerId); if (!a) return; const b = at(e);
+    if (P.size === 1) { moved += Math.hypot(b[0] - a[0], b[1] - a[1]); if (moved > 6) one(b[0] - a[0], b[1] - a[1]); }
+    else if (P.size === 2) { const o = [...P].find(([i]) => i !== e.pointerId)[1], d0 = Math.hypot(a[0] - o[0], a[1] - o[1]), d1 = Math.hypot(b[0] - o[0], b[1] - o[1]); two((b[0] - a[0]) / 2, (b[1] - a[1]) / 2, (b[0] + o[0]) / 2, (b[1] + o[1]) / 2, d0 > 5 ? d1 / d0 : 1); }
+    P.set(e.pointerId, b);
+  });
+  const up = e => { const a = P.get(e.pointerId); if (!a) return; P.delete(e.pointerId); if (!P.size && !many && moved <= 6 && e.type === 'pointerup') tap?.(...a); };
+  el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+  el.addEventListener('wheel', e => { e.preventDefault(); const [x, y] = at(e); two(0, 0, x, y, Math.exp(-e.deltaY * 0.002)); }, { passive: false });
+}
+function pick(x, y) {
+  const o = [(x - cam.x) / cam.s, (y - cam.y) / cam.s], R = cam.R, body = S.body; let best = null, bz = 1e9;
+  for (const b of shown()) {
+    const c = eye(R, [b.pose[3], b.pose[7], b.pose[11]]), p = S.parts[b.part]; if (Math.hypot(c[0] - o[0], c[1] - o[1]) > p.solid.r * 1.1 + 2) continue;
+    const A = []; for (let r = 0; r < 3; r++) for (let j = 0; j < 3; j++) A.push(R[3 * r] * b.pose[j] + R[3 * r + 1] * b.pose[4 + j] + R[3 * r + 2] * b.pose[8 + j]);
+    const v = new Int16Array(body, p.tri[0], p.tri[1] * 6);
+    for (let i = 0; i < v.length; i += 18) {
+      const q = [0, 6, 12].map(d => [0, 1, 2].map(r => (A[3 * r] * v[i + d] + A[3 * r + 1] * v[i + d + 1] + A[3 * r + 2] * v[i + d + 2]) * 0.05 + c[r]));
+      const D = (q[1][0] - q[0][0]) * (q[2][1] - q[0][1]) - (q[2][0] - q[0][0]) * (q[1][1] - q[0][1]); if (Math.abs(D) < 1e-6) continue;
+      const w1 = ((o[0] - q[0][0]) * (q[2][1] - q[0][1]) - (q[2][0] - q[0][0]) * (o[1] - q[0][1])) / D, w2 = ((q[1][0] - q[0][0]) * (o[1] - q[0][1]) - (o[0] - q[0][0]) * (q[1][1] - q[0][1])) / D;
+      if (w1 < 0 || w2 < 0 || w1 + w2 > 1) continue; const z = q[0][2] + w1 * (q[1][2] - q[0][2]) + w2 * (q[2][2] - q[0][2]); if (z < bz) { bz = z; best = b.key; }
+    }
+  }
+  return best;
+}
+
+// ---- Page view ----
+const sheet = $('sheet'); let paper = null, pageJob = 0;
+const lay = () => { if (paper) { sheet.style.width = paper.w * paper.s + 'px'; sheet.style.height = paper.h * paper.s + 'px'; sheet.style.transform = `translate(${paper.x}px, ${paper.y}px)`; for (const i of sheet.querySelectorAll('i')) { const b = i.box; Object.assign(i.style, { left: b[0] * paper.s - 3 + 'px', top: b[1] * paper.s - 3 + 'px', width: (b[2] - b[0]) * paper.s + 6 + 'px', height: (b[3] - b[1]) * paper.s + 6 + 'px' }); } } };
+// The part of the page that belongs to this step.
+function focusBox(i, w, ht) {
+  const s = step(), L = [...(s.view?.page === i ? [s.view.bbox] : []), ...(s.page === i ? [s.at, ...s.reads.map(r => r.panel)] : []), ...s.pics.filter(p => p[0] === i).map(p => p[1]), ...s.boxes.filter(b => b.page === i).map(b => b.box)];
+  if (!L.length) return [0, 0, w, ht]; const f = (j, g) => g(...L.map(b => b[j])); return [Math.max(f(0, Math.min) - 8, 0), Math.max(f(1, Math.min) - 8, 0), Math.min(f(2, Math.max) + 8, w), Math.min(f(3, Math.max) + 8, ht)];
+}
+async function showPage() {
+  const mine = ++pageJob; $('open').hidden = !!book; sheet.hidden = !book; if (!book) return;
+  const w = $('page').clientWidth, ht = $('page').clientHeight, i = step().view?.page ?? step().page; if (!w) return;
+  const c = await book.page(i, Math.min(w * Math.min(devicePixelRatio || 1, 3) * 2, 2400)); if (mine !== pageJob) return;
+  const pw = c.points, ph = c.points * c.height / c.width, fit = Math.min(w / pw, ht / ph), box = focusBox(i, pw, ph), s = Math.min(w / (box[2] - box[0]), ht / (box[3] - box[1])); paper = { page: i, w: pw, h: ph, s, x: w / 2 - s * (box[0] + box[2]) / 2, y: ht / 2 - s * (box[1] + box[3]) / 2, fit };
+  sheet.replaceChildren(c); mark();
+}
+function mark(focus = null) {
+  if (!paper) return; sheet.querySelectorAll('i').forEach(i => i.remove()); const s = step(), add = (b, c = '') => { const i = h('i', { class: c }); i.box = b; sheet.append(i); };
+  if (s.view?.page === paper.page) add(s.view.bbox); const panels = new Set(s.page === paper.page ? s.reads.map(r => r.panel.join()) : []); for (const p of panels) add(p.split(',').map(Number));
+  if (focus && s.page === paper.page) add(focus, 'piece'); lay();
+}
+touch($('page'), {
+  one: (dx, dy) => { if (paper) { paper.x += dx; paper.y += dy; lay(); } },
+  two: (dx, dy, x, y, f) => { if (paper) { paper.x += dx; paper.y += dy; zoom(paper, x, y, f, paper.fit * 0.8, paper.fit * 8); lay(); } },
+});
+touch($('model'), {
+  one: (dx, dy) => cam && orbit(dx, dy),
+  two: (dx, dy, x, y, f) => { if (cam) { cam.x += dx; cam.y += dy; zoom(cam, x, y, f, 0.1, 40); atHome = false; redraw(); } },
+  tap: (x, y) => { if (!cam || spot) return; sel = pick(x, y); mode = sel ? 'brick' : 'step'; panel(); redraw(); },
+});
+
+// ---- Checking spots against the page (C++ core) ----
+async function ready() {        // puts this step's picture into the solver; false if it cannot be used here
+  const v = step().view; if (!core || !book || !v || v.arrows || showMain) return false;
+  const tag = S.run.set + ':' + k; if (core.tag !== tag) { const pic = await book.picture(v); if (tag !== S.run.set + ':' + k) return false; core.setPicture(pic, v); core.tag = tag; } return true;
+}
+function fitOf(part, col, pose, key) { core.setModel([...bricks().filter(b => b.key !== key), { part, color: col, pose }]); return 1 - core.unexplained(); }
+async function startSpot(key, part, col, pose, why) {
+  const mine = ++job; spot = { key, part, color: col, pose, why, list: [], at: -1, from: pose, busy: true }; sel = key; mode = 'spot'; atHome || home(); panel(); redraw();
+  await new Promise(r => setTimeout(r, 30)); let list = [];
+  try {
+    if (await ready()) {
+      if (mine !== job) return; const p = S.index[part], rest = bricks().filter(b => b.key !== key); core.setModel(rest); list = core.rank(p, col, -1, 8).map(r => ({ pose: r.pose, fit: 0 }));
+      if (pose) spot.fit0 = fitOf(p, col, pose, key); for (const r of list) r.fit = fitOf(p, col, r.pose, key); spot.checked = true; list.sort((a, b) => b.fit - a.fit);
+    }
+  } catch (e) { console.error(e); }
+  if (mine !== job || !spot) return;
+  if (!list.length && why !== 'piece') list = (step().alts?.[key] ?? []).filter(a => !a[2]).map(a => ({ pose: S.run.poses[a[1]] }));
+  const same = (a, b) => S.parts[S.index[part]].sym.some(y => near(mul(a, y), b, 1.5));
+  if (pose) list = list.filter(r => !same(r.pose, pose));
+  spot.list = list; spot.busy = false; if (spot.fit == null) spot.fit = spot.fit0; if (!pose || why !== 'piece') go(0); else panel();
+  if (!spot.pose) { const c = middle(); spot.pose = [1, 0, 0, c[0], 0, 1, 0, c[1] - 40, 0, 0, 1, c[2]]; } panel(); redraw();
+}
+function go(i) { if (!spot.list.length) return; spot.at = (i + spot.list.length) % spot.list.length; spot.pose = [...spot.list[spot.at].pose]; spot.fit = spot.list[spot.at].fit; panel(); redraw(); }
+function nudge(dir) {
+  const R = cam.R, u = upAxis(R), sg = -Math.sign(R[3 + u]), flat = [0, 1, 2].filter(j => j !== u), m = spot.pose = [...spot.pose], move = (j, d) => m[4 * j + 3] += d;
+  if (dir === 'up' || dir === 'down') move(u, sg * (dir === 'up' ? 8 : -8));
+  else if (dir === 'turn') { const [a, b] = flat; const A = m.slice(4 * a, 4 * a + 3), B = m.slice(4 * b, 4 * b + 3); for (let c = 0; c < 3; c++) { m[4 * a + c] = -B[c]; m[4 * b + c] = A[c]; } }
+  else { const slope = j => [R[j], R[3 + j]], ne = flat.map(j => { const [x, y] = slope(j); return [Math.abs(x - y), j, Math.sign(x - y)]; }).sort((a, b) => b[0] - a[0])[0], o = flat.find(j => j !== ne[1]), nw = [o, Math.sign(-R[o] - R[3 + o]) || 1], amount = spot.half ? 10 : 20;
+    if (dir === 'ne') move(ne[1], ne[2] * amount); if (dir === 'sw') move(ne[1], -ne[2] * amount); if (dir === 'nw') move(nw[0], nw[1] * amount); if (dir === 'se') move(nw[0], -nw[1] * amount); }
+  spot.at = -1; if (spot.checked) spot.fit = fitOf(S.index[spot.part], spot.color, spot.pose, spot.key); panel(); redraw();
+}
+function useSpot() {
+  const { key, part, color: c, pose } = spot;
+  if (spot.why === 'missing') { const near_ = bricks().filter(b => !b.added).map(b => [Math.hypot(...[3, 7, 11].map(i => b.pose[i] - pose[i])), +b.key]).sort((a, b) => a[0] - b[0])[0]; edits.added.push({ id: key, step: k, part, color: c, pose, anchor: near_ ? near_[1] : null }); }
+  else if (key[0] === 'm') Object.assign(edits.added.find(a => a.id === key), { part, color: c, step: k, pose });
+  else { const [p0, c0] = S.run.inst[key], e = { ...edits.bricks[key], step: k, pose }; if (part !== p0 || c !== c0) { e.part = part; e.color = c; } edits.bricks[key] = e; }
+  delete edits.ok[k]; spot = null; sel = key; mode = 'brick'; keep(); panel(); redraw(); strip();
+}
+function cancelSpot() { const missing = spot.why === 'missing'; job++; spot = null; if (missing) sel = null; mode = sel ? 'brick' : 'step'; panel(); redraw(); }
+
+// ---- Panels ----
+const btn = (text, onclick, cls = '') => h('button', { onclick, class: cls }, text);
+function readScore(r) { if (!r.cands.length) return 'bad'; const [a, b] = r.cands; if (!r.sure) return 'bad'; const gap = b ? b[0] - a[0] : 99; return a[1] !== r.inv || a[0] > 45 || gap < 4 ? 'check' : 'sure'; }
+const thumbs = new Map(); function thumb(part, col) { const id = part + '|' + col, c = Object.assign(document.createElement('canvas'), { width: 128, height: 128 }); if (!thumbs.has(id)) thumbs.set(id, gpu.thumb(S.index[part], col)); thumbs.get(id).then(a => c.getContext('2d').drawImage(a, 0, 0)).catch(() => {}); return c; }
+function pieceCard(v, onclick, { qty, left, cls, tag } = {}) {
+  return h('button', { class: 'piece', onclick }, h('div', { class: 'two' }, left, v.part && gpu ? thumb(v.part, v.color) : h('div', { class: 'none' }, 'no shape')), h('b', {}, qty ? `${qty}× ` : '', tag ? h('em', { class: cls, style: 'font-style:normal' }, tag) : ''), h('span', {}, v.name), h('span', { class: 'small' }, v.color == null ? '' : color(v.color)));
+}
+function panel() {
+  const p = $('panel'), s = step(); score(); $('tools').hidden = mode === 'spot';
+  if (mode === 'spot') {
+    const moved = spot.pose && spot.from && !near(spot.pose, spot.from, 0.01), pct = x => Math.round(x * 100) + '%';
+    const msg = spot.busy ? 'Looking for spots on this page…' : spot.checked && spot.fit != null ? `Explains ${pct(spot.fit)} of the picture` + (spot.fit0 != null && moved ? `, my spot explains ${pct(spot.fit0)}` : '') : s.view?.arrows ? 'This picture has arrows, so I can’t check spots here.' : !book ? 'Open the booklet to have spots checked against the page.' : 'Move it to where it belongs.';
+    p.replaceChildren(h('div', { class: 'row' }, h('h2', {}, title(S.index[spot.part])), btn('Cancel', cancelSpot), btn('Use this spot', useSpot, 'main')),
+      h('div', { class: 'small' }, msg),
+      h('div', { class: 'pad' }, h('div', {}, btn('‹', () => go(spot.at < 0 ? 0 : spot.at - 1)), h('span', { class: 'small' }, spot.list.length ? `Spot ${spot.at < 0 ? '–' : spot.at + 1} of ${spot.list.length}` : 'No other spots'), btn('›', () => go(spot.at + 1))),
+        btn('↻ Turn', () => nudge('turn')), h('button', { 'aria-pressed': String(!!spot.half), onclick: () => { spot.half = !spot.half; panel(); } }, '½ stud'), ...[['↖', 'nw'], ['↗', 'ne'], ['↙', 'sw'], ['↘', 'se'], ['▲', 'up', 'Up a plate'], ['▼', 'down', 'Down a plate']].map(([t, d, l]) => h('button', { onclick: () => nudge(d), 'aria-label': l ?? 'Move ' + d }, t))));
+    if (!spot.list.length) p.querySelectorAll('.pad div button').forEach(b => b.disabled = true); if (spot.busy) p.querySelectorAll('.pad button, .main').forEach(b => b.disabled = true); return;
+  }
+  if (mode === 'brick' && sel) {
+    const b = find(sel); if (!b) { sel = null; mode = 'step'; return panel(); }
+    const part = S.parts[b.part].id, l = level(b.conf), first = S.run.steps.find(x => x.new.includes(+sel));
+    p.replaceChildren(h('div', { class: 'row' }, h('h2', {}, title(b.part), h('div', { class: 'small' }, `${color(b.color)}${first ? `, added in step ${first.no}` : ''}`)), btn('Done', () => { sel = null; mode = 'step'; panel(); redraw(); })),
+      h('div', {}, b.fixed ? h('b', { class: 'sure' }, b.added ? 'You added this brick' : 'You corrected this brick') : [h('b', { class: l }, rating[l]), h('span', { class: 'small' }, reason(+sel, first))]),
+      h('div', { class: 'row' }, btn('Wrong spot', () => startSpot(sel, part, b.color, b.pose, 'spot'), b.fixed ? '' : 'main'), btn('Wrong piece', () => choose('Which piece is it?', v => startSpot(sel, v.part, v.color, b.pose, 'piece'))),
+        btn('Shouldn’t be here', () => { if (b.added) edits.added = edits.added.filter(a => a.id !== sel); else edits.bricks[sel] = { step: k, removed: true }; delete edits.ok[k]; sel = null; mode = 'step'; keep(); panel(); redraw(); strip(); }), b.fixed && !b.added && btn('Undo my fix', () => { delete edits.bricks[sel]; keep(); panel(); redraw(); strip(); })));
+    return;
+  }
+  const next = S.run.steps.findIndex((_, i) => i > k && !edits.ok[i] && doubtful(i)), stuck = s.skipped.length;
+  p.replaceChildren(s.reads.length ? h('div', { class: 'pieces' }, s.reads.map((r, i) => { const e = edits.reads[k + ':' + i], v = S.run.inventory[e ?? r.inv], l = e != null ? 'sure' : readScore(r), slot = h('div', { class: 'none' }, book ? '' : 'booklet not open');
+      if (book) book.crop(s.page, r.bbox, 3).then(c => slot.isConnected && slot.replaceWith(c)).catch(() => {});
+      return pieceCard(v, () => { mark(r.bbox); choose(`I read this as ${r.qty}× ${v.name}. What is it?`, (x, j) => { if (j === r.inv) delete edits.reads[k + ':' + i]; else edits.reads[k + ':' + i] = j; delete edits.ok[k]; keep(); panel(); strip(); }, r.cands.map(c => c[1])); }, { qty: r.qty, left: slot, cls: l, tag: e != null ? 'Corrected' : word[l] }); })) : h('div', { class: 'row' }, 'I read no new pieces on this step.'),
+    stuck ? h('div', { class: 'small bad' }, `I found no spot for ${say(stuck, 'piece')}: ${s.skipped.map(x => x[0]).join(', ')}`) : '',
+    h('div', { class: 'row' }, h('button', { class: edits.ok[k] ? '' : 'main', 'aria-pressed': String(!!edits.ok[k]), onclick: () => { if (edits.ok[k]) delete edits.ok[k]; else edits.ok[k] = true; keep(); strip(); if (edits.ok[k] && k < S.run.steps.length - 1) goStep(k + 1); else panel(); } }, edits.ok[k] ? '✓ Marked right' : 'All right'),
+      btn('Brick missing', () => choose('Which piece is missing?', v => startSpot('m' + Date.now().toString(36), v.part, v.color, null, 'missing'), [...new Set(s.reads.map((r, i) => edits.reads[k + ':' + i] ?? r.inv))])), btn(edits.notes[k] ? 'Edit note' : 'Note', note), next >= 0 && btn('Next doubt ›', () => goStep(next))),
+    h('div', { class: 'small' }, 'Tap a brick or a piece to correct it. ', h('a', { href: '#', onclick: about }, 'About')));
+}
+function reason(inst, first) {
+  if (!first?.why?.[inst]) return ''; const w = first.why[inst], t = []; if (w.includes('h')) t.push('hardly visible in the picture'); if (w.includes('m')) t.push('the picture there doesn’t match well'); if (w.includes('r')) t.push('another spot fits nearly as well'); if (w.includes('s')) t.push('the whole step fits poorly'); if (w.includes('t')) t.push('two viewing angles fitted, so it may be on the wrong side'); return t.length ? ': ' + t.join('; ') : '';
+}
+function score() {
+  const s = step(), c = stepScore(k), l = level(c), n = bricks().length, d = doubtful(k);
+  $('score').replaceChildren(h('span', { class: 'chip' }, `Step ${s.no}, ${say(n, 'brick')}`), c != null ? h('span', { class: 'chip ' + l }, `${rating[l]}${d ? `, ${say(d, 'doubtful brick')}` : ''}`) : '', showMain ? h('span', { class: 'chip' }, 'Main build, set aside') : s.kind === 'section' ? h('span', { class: 'chip' }, 'Separate section') : '');
+  $('other').hidden = !s.main; $('other').textContent = showMain ? 'This section' : 'Main build'; $('home').disabled = !s.view; $('compare').hidden = !book || !s.view || showMain; $('only').setAttribute('aria-pressed', String(fade));
+}
+function strip() {
+  $('strip').replaceChildren(...S.run.steps.map((s, i) => { const c = stepScore(i), l = edits.ok[i] ? 'sure' : level(c); return h('span', { class: l + (i === k ? ' now' : ''), role: 'listitem', title: `Step ${s.no}`, style: `height:${c == null ? 30 : 30 + 65 * Math.max((c - 0.4) / 0.6, 0)}%` }); }));
+  $('prev').disabled = k === 0; $('next').disabled = k === S.run.steps.length - 1;
+}
+function choose(question, done, first = []) {
+  const d = $('dialog'), inv = S.run.inventory, order = [...first, ...inv.keys()].filter((v, i, a) => a.indexOf(v) === i && inv[v].part);
+  d.replaceChildren(h('div', { class: 'row' }, h('h2', {}, question), btn('Cancel', () => { d.close(); mark(); })), h('div', { class: 'grid' }, order.map(i => pieceCard(inv[i], () => { d.close(); mark(); done(inv[i], i); })))); d.showModal(); d.scrollTop = 0;
+}
+function note() {
+  const d = $('dialog'), t = h('textarea', { placeholder: 'What should I know about this step?' }); t.value = edits.notes[k] ?? '';
+  d.replaceChildren(h('h2', {}, `Note on step ${step().no}`), t, h('div', { class: 'row' }, btn('Cancel', () => d.close()), btn('Everything is wrong from here', () => { t.value = ('Everything is wrong from here. ' + t.value).trim(); }), btn('Save', () => { const v = t.value.trim(); if (v) edits.notes[k] = v; else delete edits.notes[k]; keep(); d.close(); panel(); }, 'main'))); d.showModal();
+}
+
+function about(e) {
+  e?.preventDefault(); const d = $('dialog'), a = (t, u) => h('a', { href: u, target: '_blank', rel: 'noopener' }, t);
+  d.replaceChildren(h('div', { class: 'row' }, h('h2', {}, 'About'), btn('Close', () => d.close())), h('p', {}, 'Left: the booklet page. Right: what the solver built from it. Outlines in orange or red mark bricks it is less sure of, and the bars show each step’s confidence.'),
+    h('p', {}, 'Confidence is a rating worked out from how well each brick matches the page and how close the second choice came. It is not a promise: some mistakes get a high rating.'), h('p', {}, 'Your booklets and fixes stay in this browser until you send the fixes yourself.'),
+    h('p', { class: 'small' }, 'Brick shapes from the ', a('LDraw Parts Library', 'https://www.ldraw.org'), ' and its authors (', a('CC BY 4.0', 'https://creativecommons.org/licenses/by/4.0/'), '), converted for this page. Connection points from BrickNet. Catalogue data from Rebrickable. PDF display by PDF.js (Apache 2.0). LEGO® is a trademark of the LEGO Group, which does not sponsor, authorize or endorse this page.')); d.showModal();
+}
+
+// ---- Sending corrections ----
+const total = () => Object.keys(edits.bricks).length + edits.added.length + Object.keys(edits.reads).length + Object.keys(edits.notes).length;
+const count = () => { $('review').textContent = `Fixes: ${total()}`; };
+function fixes() {
+  const no = i => S.run.steps[i].no, name = (p, c) => `${color(c)} ${S.parts[S.index[p]]?.name ?? p}`, out = [], r = p => p.map(x => +x.toFixed(3));
+  for (const [id, e] of Object.entries(edits.bricks)) { const [p, c] = S.run.inst[id], was = poseAt(e.step, +id), kind = e.removed ? 'extra' : e.part ? (e.part === p ? 'wrong_colour' : 'wrong_part') : 'wrong_place';
+    out.push({ i: e.step, text: `${name(p, c)}: ` + (e.removed ? 'should not be here' : e.part ? `is really ${name(e.part, e.color)}` : 'is in the wrong spot'), undo: () => delete edits.bricks[id], data: { step: no(e.step), index: e.step, kind, inst: +id, part: p, color: c, was, ...(e.part && { new_part: e.part, new_color: e.color }), ...(e.pose && { pose: r(e.pose) }) } }); }
+  for (const a of edits.added) out.push({ i: a.step, text: `${name(a.part, a.color)}: missing`, undo: () => edits.added = edits.added.filter(x => x !== a), data: { step: no(a.step), index: a.step, kind: 'missing', part: a.part, color: a.color, pose: r(a.pose), anchor: a.anchor } });
+  for (const [id, j] of Object.entries(edits.reads)) { const [i, n] = id.split(':').map(Number), q = S.run.steps[i].reads[n]; out.push({ i, text: `Read ${S.run.inventory[q.inv].name}, but it is ${S.run.inventory[j].name}`, undo: () => delete edits.reads[id], data: { step: no(i), index: i, kind: 'misread_piece', read: n, page: S.run.steps[i].page, bbox: q.bbox, was: S.run.inventory[q.inv].id, element: S.run.inventory[j].id } }); }
+  for (const [i, t] of Object.entries(edits.notes)) out.push({ i: +i, text: `Note: ${t}`, undo: () => delete edits.notes[i], data: { step: no(i), index: +i, kind: 'note', text: t } });
+  return out.sort((a, b) => a.i - b.i);
+}
+function message() {
+  const f = fixes(), ok = Object.keys(edits.ok).map(i => S.run.steps[i].no), json = { format: 'lego-set-learn fixes 1', set: S.run.set, solver: S.run.solver, recorded: S.run.recorded, right_steps: ok, fixes: f.map(x => x.data) };
+  return `Corrections for ${S.run.title} (${S.run.set})\n${f.map(x => `- Step ${x.data.step}: ${x.text}`).join('\n') || '- No fixes'}${ok.length ? `\nSteps marked right: ${ok.join(', ')}` : ''}\n\n\`\`\`json\n${JSON.stringify(json)}\n\`\`\``;
+}
+function send() {
+  const d = $('dialog'), f = fixes(), ok = Object.keys(edits.ok).length, text = message(), done = h('span', { class: 'small' }), copy = async () => { try { await navigator.clipboard.writeText(text); done.textContent = 'Copied. Paste it into the project thread.'; } catch { const t = h('textarea'); t.value = text; d.append(t); t.select(); done.textContent = 'Copy the text below.'; } };
+  d.replaceChildren(h('div', { class: 'row' }, h('h2', {}, `${say(f.length, 'fix', 'fixes')} for ${S.run.title}`), btn('Close', () => d.close())),
+    f.length || ok ? h('p', { class: 'small' }, `Send these to Claude in the LegoBits thread.${ok ? ` ${say(ok, 'step')} marked right will be included.` : ''}`) : h('p', {}, 'Nothing yet. Tap a brick or a piece that looks wrong.'),
+    h('ul', {}, f.map(x => h('li', {}, h('span', {}, h('b', {}, `Step ${x.data.step} `), x.text), btn('See', () => { d.close(); goStep(x.i); }), btn('Undo', () => { x.undo(); keep(); send(); panel(); redraw(); strip(); })))),
+    f.length || ok ? h('div', { class: 'row' }, btn('Copy for Claude', copy, 'main'), navigator.share && btn('Share…', () => navigator.share({ text }).catch(() => {})), done) : '');
+  if (!d.open) d.showModal();
+}
+
+// ---- Moving about ----
+function goStep(i) { if (i < 0 || i >= S.run.steps.length) return; k = i; job++; sel = null; spot = null; mode = 'step'; showMain = false; atHome = true; home(); strip(); panel(); redraw(); showPage().catch(console.error); try { localStorage.setItem('step-' + S.run.set, k); } catch {} }
+async function openSet(id) {
+  const data = await loadSet('sets/' + id); S = data; S.first = {}; for (const s of S.run.steps) for (const [i, c] of Object.entries(s.conf ?? {})) S.first[i] ??= c;
+  edits = blank(); try { edits = { ...edits, ...JSON.parse(localStorage.getItem('fixes-' + id) ?? '{}') }; k = Math.min(+(localStorage.getItem('step-' + id) ?? 0) || 0, S.run.steps.length - 1); localStorage.setItem('set', id); } catch { k = 0; }
+  thumbs.clear(); book = null; paper = null; core = null; gpu?.setSet(S, S.run.colors); $('sets').value = id; count();
+  const info = index.find(s => s.set === id); $('openText').textContent = `${S.run.title} (${id}), ${S.run.booklet.pages} pages.`; $('pdfLink').href = info.booklet; goStep(k);
+  Solver.load(await (await fetch('core.wasm')).arrayBuffer()).then(c => { if (S !== data) return; c.setParts(S, S.run.colors); core = c; }).catch(console.error);
+  const buf = await saved(id); if (buf && S === data) { book = await Book.open(buf).catch(() => null); goStep(k); }
+}
+async function chooseFile(file) {
+  if (!file) return; const note = $('openNote'), data = S; note.textContent = 'Opening…'; note.classList.remove('bad');
+  try {
+    const buf = await file.arrayBuffer(), hash = await sha256(buf), known = index.find(s => s.sha256 === hash);
+    if (known && known.set !== S.run.set) { await save(known.set, buf); return openSet(known.set); }
+    const b = await Book.open(buf); if (S !== data) return;
+    if (hash !== S.run.booklet.sha256 && b.pages !== S.run.booklet.pages) throw new Error(`That PDF has ${b.pages} pages, but this booklet has ${S.run.booklet.pages}. Is it another set?`);
+    await save(S.run.set, buf); book = b; goStep(k);
+  } catch (e) { note.textContent = e.message; note.classList.add('bad'); }
+}
+$('file').onchange = e => { chooseFile(e.target.files[0]); e.target.value = ''; };
+$('sets').onchange = e => openSet(e.target.value).catch(fail);
+$('prev').onclick = () => goStep(k - 1); $('next').onclick = () => goStep(k + 1); $('review').onclick = send;
+$('home').onclick = () => { home(); redraw(); }; $('only').onclick = () => { fade = !fade; score(); redraw(); }; $('other').onclick = () => { showMain = !showMain; sel = null; mode = 'step'; home(); panel(); redraw(); };
+{ const s = $('strip'), at = e => { const r = s.getBoundingClientRect(), i = Math.floor((e.clientX - r.left) / r.width * S.run.steps.length); if (i !== k) goStep(Math.min(Math.max(i, 0), S.run.steps.length - 1)); }; let on = false; s.onpointerdown = e => { on = true; s.setPointerCapture(e.pointerId); at(e); }; s.onpointermove = e => on && at(e); s.onpointerup = s.onpointercancel = () => on = false; }
+{ const c = $('compare'), pic = $('picture'); let holding = false;
+  const start = async e => { e.preventDefault(); if (holding || !book) return; holding = true; c.setPointerCapture?.(e.pointerId); if (!atHome) home(); paint(); const v = step().view, [x, y, w, ht] = cam.box, d = Math.min(devicePixelRatio || 1, 3), p = await book.crop(v.page, v.bbox, w * d / (v.bbox[2] - v.bbox[0])); if (!holding) return; pic.width = p.width; pic.height = p.height; pic.getContext('2d').drawImage(p, 0, 0); Object.assign(pic.style, { left: x + 'px', top: y + 'px', width: w + 'px', height: ht + 'px' }); pic.hidden = false; };
+  const stop = () => { holding = false; pic.hidden = true; }; c.onpointerdown = start; c.onpointerup = c.onpointercancel = stop; c.oncontextmenu = e => e.preventDefault(); }
+addEventListener('keydown', e => { if ($('dialog').open || !S || e.target.closest('select, textarea')) return; if (e.key === 'ArrowLeft') goStep(k - 1); if (e.key === 'ArrowRight') goStep(k + 1); if (e.key === 'Escape') spot ? cancelSpot() : (sel = null, mode = 'step', panel(), redraw()); });
+new ResizeObserver(() => { redraw(); }).observe(canvas); new ResizeObserver(() => { if (S) showPage().catch(console.error); }).observe($('page'));
+// Phones may take the GPU away while the page is in the background: start again, but not for ever.
+let starts = 0;
+async function startGpu() {
+  try { const g = await Renderer.create(); gpu = g; g.lost.then(i => { console.warn('GPU lost', i.reason, i.message); gpu = null; if (starts++ < 5) startGpu(); else fail(new Error('The 3D view stopped working. Reload the page to try again.')); });
+    if (S) { g.setSet(S, S.run.colors); thumbs.clear(); panel(); redraw(); } } catch (e) { fail(e); }
+}
+function fail(e) { console.error(e); $('fail').textContent = e.message; $('fail').hidden = false; }
+
+(async () => {
+  index = await (await fetch('sets/index.json')).json(); $('sets').replaceChildren(...index.map(s => h('option', { value: s.set }, `${s.title} (${s.set})`)));
+  await startGpu();
+  let id; try { id = localStorage.getItem('set'); } catch {} await openSet(index.some(s => s.set === id) ? id : index[0].set);
+})().catch(fail);

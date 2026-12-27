@@ -1,0 +1,23 @@
+[
+ {
+  "set": "41590",
+  "title": "Iron Man",
+  "steps": 26,
+  "sha256": "5e918d718a550fd9dbd27b8384f1995a6da95a00be6aedb2d3c4778e6992c464",
+  "booklet": "https://www.lego.com/cdn/product-assets/product.bi.core.pdf/6196170.pdf"
+ },
+ {
+  "set": "41592",
+  "title": "The Hulk",
+  "steps": 27,
+  "sha256": "a8904b7ae8ac31b3c15936890f85eed4c4b4d146ff33cb7e02bc6b8993d6d510",
+  "booklet": "https://www.lego.com/cdn/product-assets/product.bi.core.pdf/6196179.pdf"
+ },
+ {
+  "set": "75878",
+  "title": "Bugatti Chiron",
+  "steps": 43,
+  "sha256": "5951e5f7260fdf6f5f0e8f23be20c5138ecc5ad676a8d77b0061cc29c1bf754f",
+  "booklet": "https://www.lego.com/cdn/product-assets/product.bi.core.pdf/6194462.pdf"
+ }
+]

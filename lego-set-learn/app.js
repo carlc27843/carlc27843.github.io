@@ -89,12 +89,12 @@ function orbit(dx, dy) {
 }
 function zoom(o, x, y, f, min, max) { f = Math.min(Math.max(f, min / o.s), max / o.s); o.x = x - (x - o.x) * f; o.y = y - (y - o.y) * f; o.s *= f; }
 // One finger turns or slides, two fingers zoom and slide, a tap picks.
-function touch(el, { one, two, tap }) {
-  const P = new Map(); let moved = 0, many = false; const at = e => { const r = el.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
-  el.addEventListener('pointerdown', e => { if (e.target.closest('button, a, label, .card')) return; el.setPointerCapture(e.pointerId); if (!P.size) { moved = 0; many = false; } P.set(e.pointerId, at(e)); if (P.size > 1) many = true; });
+function touch(el, { one, two, tap, grab, drag }) {
+  const P = new Map(); let moved = 0, many = false, held = false; const at = e => { const r = el.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  el.addEventListener('pointerdown', e => { if (e.target.closest('button, a, label, .card')) return; el.setPointerCapture(e.pointerId); if (!P.size) { moved = 0; many = false; held = !!grab?.(...at(e)); } P.set(e.pointerId, at(e)); if (P.size > 1) many = true; });
   el.addEventListener('pointermove', e => {
     const a = P.get(e.pointerId); if (!a) return; const b = at(e);
-    if (P.size === 1) { moved += Math.hypot(b[0] - a[0], b[1] - a[1]); if (moved > 6) one(b[0] - a[0], b[1] - a[1]); }
+    if (P.size === 1) { moved += Math.hypot(b[0] - a[0], b[1] - a[1]); if (moved > 6) held ? drag(...b) : one(b[0] - a[0], b[1] - a[1]); }
     else if (P.size === 2) { const o = [...P].find(([i]) => i !== e.pointerId)[1], d0 = Math.hypot(a[0] - o[0], a[1] - o[1]), d1 = Math.hypot(b[0] - o[0], b[1] - o[1]); two((b[0] - a[0]) / 2, (b[1] - a[1]) / 2, (b[0] + o[0]) / 2, (b[1] + o[1]) / 2, d0 > 5 ? d1 / d0 : 1); }
     P.set(e.pointerId, b);
   });
@@ -102,9 +102,11 @@ function touch(el, { one, two, tap }) {
   el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
   el.addEventListener('wheel', e => { e.preventDefault(); const [x, y] = at(e); two(0, 0, x, y, Math.exp(-e.deltaY * 0.002)); }, { passive: false });
 }
-function pick(x, y) {
-  const o = [(x - cam.x) / cam.s, (y - cam.y) / cam.s], R = cam.R, body = S.body; let best = null, bz = 1e9;
-  for (const b of shown()) {
+function pick(x, y, list = shown()) { return cast((x - cam.x) / cam.s, (y - cam.y) / cam.s, cam.R, list)?.key ?? null; }
+// The nearest brick under a point of a view, and where it is hit in model space. u, v are view coordinates in LDraw units.
+function cast(u, v0, R, list) {
+  const o = [u, v0], body = S.body; let best = null, bz = 1e9;
+  for (const b of list) {
     const c = eye(R, [b.pose[3], b.pose[7], b.pose[11]]), p = S.parts[b.part]; if (Math.hypot(c[0] - o[0], c[1] - o[1]) > p.solid.r * 1.1 + 2) continue;
     const A = []; for (let r = 0; r < 3; r++) for (let j = 0; j < 3; j++) A.push(R[3 * r] * b.pose[j] + R[3 * r + 1] * b.pose[4 + j] + R[3 * r + 2] * b.pose[8 + j]);
     const v = new Int16Array(body, p.tri[0], p.tri[1] * 6);
@@ -115,7 +117,7 @@ function pick(x, y) {
       if (w1 < 0 || w2 < 0 || w1 + w2 > 1) continue; const z = q[0][2] + w1 * (q[1][2] - q[0][2]) + w2 * (q[2][2] - q[0][2]); if (z < bz) { bz = z; best = b.key; }
     }
   }
-  return best;
+  return best && { key: best, point: [0, 1, 2].map(j => R[j] * u + R[3 + j] * v0 + R[6 + j] * bz) };
 }
 
 // ---- Page view ----
@@ -141,11 +143,15 @@ function mark(focus = null) {
 touch($('page'), {
   one: (dx, dy) => { if (paper) { paper.x += dx; paper.y += dy; lay(); } },
   two: (dx, dy, x, y, f) => { if (paper) { paper.x += dx; paper.y += dy; zoom(paper, x, y, f, paper.fit * 0.8, paper.fit * 8); lay(); } },
+  tap: (x, y) => { const v = step().view; if (!paper || !spot || spot.busy) return; if (!v || v.page !== paper.page || showMain) { spot.tip = 'Tap the model instead: I have no matching picture on this page.'; panel(); return; }
+    const g = v.W / (v.bbox[2] - v.bbox[0]), px = ((x - paper.x) / paper.s - v.bbox[0]) * g, py = ((y - paper.y) / paper.s - v.bbox[1]) * g; dropAt((px - v.ox) / v.s, (py - v.oy) / v.s, v.R, false, 400); },
 });
 touch($('model'), {
   one: (dx, dy) => cam && orbit(dx, dy),
   two: (dx, dy, x, y, f) => { if (cam) { cam.x += dx; cam.y += dy; zoom(cam, x, y, f, 0.1, 40); atHome = false; redraw(); } },
-  tap: (x, y) => { if (!cam || spot) return; sel = pick(x, y); mode = sel ? 'brick' : 'step'; panel(); redraw(); },
+  grab: (x, y) => { if (!cam || !spot || spot.busy || !spot.pose || pick(x, y) !== spot.key) return false; const c = eye(cam.R, centre(spot.part, spot.pose)); spot.hold = [c[0] * cam.s + cam.x - x, c[1] * cam.s + cam.y - y]; return true; },
+  drag: (x, y) => { if (!spot) return; const h_ = spot.hold; dropAt((x + h_[0] - cam.x) / cam.s, (y + h_[1] - cam.y) / cam.s, cam.R, true); },
+  tap: (x, y) => { if (!cam) return; if (spot) { if (!spot.busy) dropAt((x - cam.x) / cam.s, (y - cam.y) / cam.s, cam.R); return; } sel = pick(x, y); mode = sel ? 'brick' : 'step'; panel(); redraw(); },
 });
 
 // ---- Checking spots against the page (C++ core) ----
@@ -167,7 +173,7 @@ async function startSpot(key, part, col, pose, why) {
   if (!list.length && why !== 'piece') list = (step().alts?.[key] ?? []).filter(a => !a[2]).map(a => ({ pose: S.run.poses[a[1]] }));
   const same = (a, b) => S.parts[S.index[part]].sym.some(y => near(mul(a, y), b, 1.5));
   if (pose) list = list.filter(r => !same(r.pose, pose));
-  spot.list = list; spot.busy = false; if (spot.fit == null) spot.fit = spot.fit0; if (!pose || why !== 'piece') go(0); else panel();
+  spot.list = list; spot.busy = false; if (spot.fit == null) spot.fit = spot.fit0; if (!pose) go(0);
   if (!spot.pose) { const c = middle(); spot.pose = [1, 0, 0, c[0], 0, 1, 0, c[1] - 40, 0, 0, 1, c[2]]; } panel(); redraw();
 }
 function go(i) { if (!spot.list.length) return; spot.at = (i + spot.list.length) % spot.list.length; spot.pose = [...spot.list[spot.at].pose]; spot.fit = spot.list[spot.at].fit; panel(); redraw(); }
@@ -178,6 +184,41 @@ function nudge(dir) {
   else { const slope = j => [R[j], R[3 + j]], ne = flat.map(j => { const [x, y] = slope(j); return [Math.abs(x - y), j, Math.sign(x - y)]; }).sort((a, b) => b[0] - a[0])[0], o = flat.find(j => j !== ne[1]), nw = [o, Math.sign(-R[o] - R[3 + o]) || 1], amount = spot.half ? 10 : 20;
     if (dir === 'ne') move(ne[1], ne[2] * amount); if (dir === 'sw') move(ne[1], -ne[2] * amount); if (dir === 'nw') move(nw[0], nw[1] * amount); if (dir === 'se') move(nw[0], -nw[1] * amount); }
   spot.at = -1; if (spot.checked) spot.fit = fitOf(S.index[spot.part], spot.color, spot.pose, spot.key); panel(); redraw();
+}
+// ---- Tap or drag to place: jump to the connecting pose nearest a point of a view ----
+const centre = (part, m) => { const [a, b] = S.parts[S.index[part]].box, c = [0, 1, 2].map(i => (a[i] + b[i]) / 2); return [0, 1, 2].map(r => m[4 * r] * c[0] + m[4 * r + 1] * c[1] + m[4 * r + 2] * c[2] + m[4 * r + 3]); };
+function openPlaces() {       // all connecting poses for the brick being moved, worked out once
+  if (spot.places) return spot.places; if (!core) return [];
+  const p = S.index[spot.part]; core.setModel(bricks().filter(b => b.key !== spot.key)); return spot.places = core.places(p).map(q => ({ ...q, c: centre(spot.part, q.pose) }));
+}
+const turned = (a, b) => [0, 1, 2, 4, 5, 6, 8, 9, 10].some(i => Math.abs(a[i] - b[i]) > 0.05);
+// Can any face of the brick be seen in this view, or is it buried in the rest?
+function visible(part, pose, R, rest) {
+  const [a, b] = S.parts[S.index[part]].box, m = [0, 1, 2].map(i => (a[i] + b[i]) / 2);
+  return [0, 1, 2].some(i => [a, b].some(s => { const p = [...m]; p[i] = s[i]; const e = eye(R, [0, 1, 2].map(j => pose[4 * j] * p[0] + pose[4 * j + 1] * p[1] + pose[4 * j + 2] * p[2] + pose[4 * j + 3])), h_ = cast(e[0], e[1], R, rest); return !h_ || eye(R, h_.point)[2] > e[2] - 1; }));
+}
+function dropAt(u, v, R, dragging = false, trust = 150) {
+  const all = openPlaces(), p = S.index[spot.part], [lo, hi] = S.parts[p].box, half = Math.min(...[0, 1, 2].map(i => hi[i] - lo[i])) / 2;
+  const rest = spot.rest ??= bricks().filter(b => b.key !== spot.key), hit = cast(u, v, R, rest)?.point, now = spot.pose, L = [];
+  for (const q of all) {
+    const e = eye(R, q.c); let d = Math.hypot(e[0] - u, e[1] - v); if (d > 70) continue;
+    if (hit && !dragging) d = Math.min(d, Math.hypot(e[0] - u, e[1] - v + half * 0.8) + 4) + 0.35 * Math.max(Math.hypot(...hit.map((x, i) => x - q.c[i])) - half, 0);   // on top of what was tapped counts as well as right at it
+    else d += 0.06 * Math.abs(e[2] - (dragging && now ? eye(R, centre(spot.part, now))[2] : e[2]));
+    if (now && turned(q.pose, now)) d += dragging ? 30 : spot.checked ? 5 : 14;
+    L.push({ q, d: d - Math.min(q.links, 4) });
+  }
+  L.sort((a, b) => a.d - b.d); core?.setModel(rest); const near_ = []; for (const x of L.slice(0, 80)) { if (near_.length >= (dragging ? 1 : 10) || near_.length && x.d > near_[0].d + 45) break; if (!core.clashes(p, x.q.pose) && visible(spot.part, x.q.pose, R, rest)) near_.push(x); }
+  if (!near_.length) { spot.tip = 'I see nothing it could attach to there.'; if (!dragging) panel(); return; }
+  spot.tip = null;
+  if (spot.checked) { const left = core.unexplained(); for (const x of near_) x.fit = core.explained(p, spot.color, x.q.pose, left); if (!dragging) { const top = Math.max(...near_.map(x => x.fit)); for (const x of near_) x.d += (top - x.fit) * trust; near_.sort((a, b) => a.d - b.d); } }
+  if (dragging) { if (now && near(near_[0].q.pose, now, 0.01)) return; spot.pose = [...near_[0].q.pose]; spot.fit = near_[0].fit; spot.at = -1; panel(); redraw(); return; }
+  spot.list = near_.map(x => ({ pose: x.q.pose, fit: x.fit })); spot.tapped = true; go(0);
+}
+function turnSpot() {         // next way round that still connects at about the same place, or a plain quarter turn
+  const c = centre(spot.part, spot.pose), p = S.index[spot.part], key = m => [0, 1, 2, 4, 5, 6, 8, 9, 10].map(i => Math.round(m[i])).join(), u = upAxis(cam.R), by = new Map(); core?.setModel(spot.rest ??= bricks().filter(b => b.key !== spot.key));
+  for (const q of openPlaces()) { const d = Math.hypot(...q.c.map((x, i) => x - c[i])), k_ = key(q.pose); if (d < 32 && (!by.has(k_) || by.get(k_).d > d) && !core.clashes(p, q.pose)) by.set(k_, { d, pose: q.pose, flat: Math.abs(q.pose[4 * u + u]) > 0.9 }); }
+  const L = [...by].sort((a, b) => b[1].flat - a[1].flat || (a[0] < b[0] ? -1 : 1)), i = L.findIndex(x => x[0] === key(spot.pose)); if (!L.length || L.length === 1 && i === 0) return nudge('turn');
+  spot.pose = [...L[(i + 1) % L.length][1].pose]; spot.at = -1; if (spot.checked) spot.fit = fitOf(p, spot.color, spot.pose, spot.key); panel(); redraw();
 }
 function useSpot() {
   const { key, part, color: c, pose } = spot;
@@ -199,18 +240,19 @@ function panel() {
   const p = $('panel'), s = step(); score(); $('tools').hidden = mode === 'spot';
   if (mode === 'spot') {
     const moved = spot.pose && spot.from && !near(spot.pose, spot.from, 0.01), pct = x => Math.round(x * 100) + '%';
-    const msg = spot.busy ? 'Looking for spots on this page…' : spot.checked && spot.fit != null ? `Explains ${pct(spot.fit)} of the picture` + (spot.fit0 != null && moved ? `, my spot explains ${pct(spot.fit0)}` : '') : s.view?.arrows ? 'This picture has arrows, so I can’t check spots here.' : !book ? 'Open the booklet to have spots checked against the page.' : 'Move it to where it belongs.';
-    p.replaceChildren(h('div', { class: 'row' }, h('h2', {}, title(S.index[spot.part])), btn('Cancel', cancelSpot), btn('Use this spot', useSpot, 'main')),
-      h('div', { class: 'small' }, msg),
-      h('div', { class: 'pad' }, h('div', {}, btn('‹', () => go(spot.at < 0 ? 0 : spot.at - 1)), h('span', { class: 'small' }, spot.list.length ? `Spot ${spot.at < 0 ? '–' : spot.at + 1} of ${spot.list.length}` : 'No other spots'), btn('›', () => go(spot.at + 1))),
-        btn('↻ Turn', () => nudge('turn')), h('button', { 'aria-pressed': String(!!spot.half), onclick: () => { spot.half = !spot.half; panel(); } }, '½ stud'), ...[['↖', 'nw'], ['↗', 'ne'], ['↙', 'sw'], ['↘', 'se'], ['▲', 'up', 'Up a plate'], ['▼', 'down', 'Down a plate']].map(([t, d, l]) => h('button', { onclick: () => nudge(d), 'aria-label': l ?? 'Move ' + d }, t))));
+    const how = book && s.view && !showMain ? 'Tap where it goes, on the page or the model, or drag it.' : 'Tap where it goes on the model, or drag it.';
+    const msg = spot.busy ? 'Looking for spots on this page…' : spot.checked && spot.fit != null ? `Explains ${pct(spot.fit)} of the picture` + (spot.fit0 != null && moved ? `, my spot explains ${pct(spot.fit0)}` : '') : s.view?.arrows ? 'This picture has arrows, so I can’t check spots here.' : !book ? 'Open the booklet to have spots checked against the page.' : '';
+    p.replaceChildren(h('div', { class: 'row' }, h('h2', {}, title(S.index[spot.part])), btn('Cancel', cancelSpot), h('button', { onclick: useSpot, class: 'main', disabled: !spot.pose }, 'Use this spot')),
+      h('div', { class: 'tip' }, spot.tip ?? how), h('div', { class: 'small' }, msg),
+      h('div', { class: 'pad' }, h('div', {}, btn('‹', () => go(spot.at < 0 ? 0 : spot.at - 1)), h('span', { class: 'small' }, spot.list.length ? spot.at < 0 ? `${say(spot.list.length, 'guess', 'guesses')}` : `${spot.tapped ? 'Nearby' : 'Guess'} ${spot.at + 1} of ${spot.list.length}` : 'No guesses'), btn('›', () => go(spot.at + 1))),
+        btn('↻ Turn', turnSpot), h('button', { 'aria-pressed': String(!!spot.half), onclick: () => { spot.half = !spot.half; panel(); } }, '½ stud'), ...[['↖', 'nw'], ['↗', 'ne'], ['↙', 'sw'], ['↘', 'se'], ['▲', 'up', 'Up a plate'], ['▼', 'down', 'Down a plate']].map(([t, d, l]) => h('button', { onclick: () => nudge(d), 'aria-label': l ?? 'Move ' + d }, t))));
     if (!spot.list.length) p.querySelectorAll('.pad div button').forEach(b => b.disabled = true); if (spot.busy) p.querySelectorAll('.pad button, .main').forEach(b => b.disabled = true); return;
   }
   if (mode === 'brick' && sel) {
     const b = find(sel); if (!b) { sel = null; mode = 'step'; return panel(); }
     const part = S.parts[b.part].id, l = level(b.conf), first = S.run.steps.find(x => x.new.includes(+sel));
     p.replaceChildren(h('div', { class: 'row' }, h('h2', {}, title(b.part), h('div', { class: 'small' }, `${color(b.color)}${first ? `, added in step ${first.no}` : ''}`)), btn('Done', () => { sel = null; mode = 'step'; panel(); redraw(); })),
-      h('div', {}, b.fixed ? h('b', { class: 'sure' }, b.added ? 'You added this brick' : 'You corrected this brick') : [h('b', { class: l }, rating[l]), h('span', { class: 'small' }, reason(+sel, first))]),
+      h('div', {}, b.fixed ? [h('b', { class: 'sure' }, b.added ? 'You added this brick' : 'You corrected this brick'), h('span', { class: 'small' }, ' Later steps keep it there, but are not solved again yet.')] : [h('b', { class: l }, rating[l]), h('span', { class: 'small' }, reason(+sel, first))]),
       h('div', { class: 'row' }, btn('Wrong spot', () => startSpot(sel, part, b.color, b.pose, 'spot'), b.fixed ? '' : 'main'), btn('Wrong piece', () => choose('Which piece is it?', v => startSpot(sel, v.part, v.color, b.pose, 'piece'))),
         btn('Shouldn’t be here', () => { if (b.added) edits.added = edits.added.filter(a => a.id !== sel); else edits.bricks[sel] = { step: k, removed: true }; delete edits.ok[k]; sel = null; mode = 'step'; keep(); panel(); redraw(); strip(); }), b.fixed && !b.added && btn('Undo my fix', () => { delete edits.bricks[sel]; keep(); panel(); redraw(); strip(); })));
     return;

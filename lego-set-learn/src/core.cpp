@@ -201,10 +201,10 @@ static void rot_between(const float* a, const float* b, float* o) {
 }
 static void m3(const float* a, const float* b, float* o) { for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) o[3 * i + j] = a[3 * i] * b[j] + a[3 * i + 1] * b[3 + j] + a[3 * i + 2] * b[6 + j]; }
 static bool near9(const float* a, const float* b) { for (int i = 0; i < 9; i++) if (fabs_(a[i] - b[i]) > .02f) return false; return true; }
-// The best places for one brick, given the rest of the model (without `skip`). Writes up to K rows of 3x4 matrix, score (lower is better)
-// and visible pixels to `out`, and returns how many. Call after set_picture, set_view and the model are set.
-API int rank(int part, int color, int skip, int K, float* out) {
-  uintptr_t m0 = mark(); draw(skip); const Part& P = parts[part];
+// Every pose where a connection point of the part meets a free one of the model (without `skip`).
+struct Cands { float (*RS)[9]; int nr; Cand* C; int nc; };
+static Cands candidates(int part, int skip) {
+  const Part& P = parts[part];
   int nf = 0; for (int k = 0; k < nmodel; k++) if (k != skip) nf += parts[model[k].part].nc;
   Free* F = make<Free>(nf); nf = 0;
   for (int k = 0; k < nmodel; k++) if (k != skip) for (int i = 0; i < parts[model[k].part].nc; i++) { Free& f = F[nf++]; f.c = parts[model[k].part].con + i; apply(model[k].M, f.c->p, f.p); turn(model[k].M, f.c->a, f.a); f.used = false; }
@@ -240,6 +240,24 @@ API int rank(int part, int color, int skip, int K, float* out) {
       }
     }
   }
+  return {RS, nr, C, nc};
+}
+static void matrix(const Cands& c, const Cand& k, float* M) { for (int r = 0; r < 3; r++) { for (int j = 0; j < 3; j++) M[4 * r + j] = c.RS[k.r][3 * r + j]; M[4 * r + 3] = k.t[r]; } }
+// All of those poses, unscored: rows of 3x4 matrix and number of connections. Returns how many; `where` gets the address of the rows,
+// which stay valid until the next release.
+API int places(int part, int skip, float** where) {
+  Cands c = candidates(part, skip); float* o = make<float>(13 * mx(c.nc, 1)); *where = o;
+  for (int i = 0; i < c.nc; i++) { matrix(c, c.C[i], o + 13 * i); o[13 * i + 12] = c.C[i].n; } return c.nc;
+}
+// How much one more brick would change the summed error of the last draw (negative is better).
+API float gain(int part, int color, const float* M) {
+  uintptr_t m = mark(); float A[9], t[3] = {M[3], M[7], M[11]}, z; int x, y; mul(R, M, A); Sprite s = sprite(parts[part], color, A); ::where(t, x, y, z); float g = fit(s, x + s.ox, y + s.oy, z, 1).gain; release(m); return g;
+}
+API float picture_error() { float a = 0; for (int i = 0; i < W * H; i++) a += E0[i]; return a; }
+// The best places for one brick, given the rest of the model (without `skip`). Writes up to K rows of 3x4 matrix, score (lower is better)
+// and visible pixels to `out`, and returns how many. Call after set_picture, set_view and the model are set.
+API int rank(int part, int color, int skip, int K, float* out) {
+  uintptr_t m0 = mark(); draw(skip); const Part& P = parts[part]; Cands all = candidates(part, skip); float (*RS)[9] = all.RS; Cand* C = all.C; int nr = all.nr, nc = all.nc;
   // A quick look at part of the pixels for all of them, then a full look at the best.
   int st = nc > 400 ? 3 : 2; Sprite* sp = make<Sprite>(nr); for (int i = 0; i < nr; i++) { float A[9]; m3(R, RS[i], A); sp[i] = sprite(P, color, A); }
   auto look = [&](Cand& c, int step) { int x, y; float z; where(c.t, x, y, z); const Sprite& s = sp[c.r]; Fit f = fit(s, x + s.ox, y + s.oy, z, step); c.e = f.gain - 6.f * mn(c.n, 6.f) + (f.vis < .04f * s.area ? 45.f : 0.f); return f.vis; };
@@ -249,7 +267,7 @@ API int rank(int part, int color, int skip, int K, float* out) {
   int got = 0;
   for (int i = 0; i < n && got < K; i++) {
     int b = i; for (int j = i + 1; j < n; j++) if (C[j].e < C[b].e) b = j; Cand c = C[b]; C[b] = C[i]; C[i] = c;
-    float M[12]; for (int r = 0; r < 3; r++) { for (int j = 0; j < 3; j++) M[4 * r + j] = RS[c.r][3 * r + j]; M[4 * r + 3] = c.t[r]; }
+    float M[12]; matrix(all, c, M);
     if (clashes(part, M, skip)) continue;
     float* o = out + 14 * got++; for (int j = 0; j < 12; j++) o[j] = M[j]; o[12] = c.e; o[13] = look(c, 1);
   }

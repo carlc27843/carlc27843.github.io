@@ -37,6 +37,13 @@ export class Solver {
   unexplained(skip = -1) { return this.x.draw(skip); }
   brickError(k) { this.x.brick_error(k, this.scratch); const f = this.floats(), i = this.scratch >> 2; return { pixels: f[i], error: f[i + 1] }; }
   clashes(part, pose, skip = -1) { this.floats().set(pose, this.scratch >> 2); return !!this.x.clashes(part, this.scratch, skip); }
+  // Every connecting pose for a brick in the current model: [{ pose, links }]
+  places(part, skip = -1) {
+    const m = this.x.mark(), n = this.x.places(part, skip, this.scratch), at = new Uint32Array(this.x.memory.buffer)[this.scratch >> 2] >> 2, f = this.floats(), out = [];
+    for (let i = 0; i < n; i++) out.push({ pose: [...f.slice(at + 13 * i, at + 13 * i + 12)], links: f[at + 13 * i + 12] }); this.x.release(m); return out;
+  }
+  // Share of the picture explained if one brick were added to the model of the last unexplained() call, which returned `left`.
+  explained(part, color, pose, left) { this.floats().set(pose, this.scratch >> 2); return 1 - left - this.x.gain(part, color, this.scratch) / this.x.picture_error(); }
   // Best places for a brick, best first: [{ pose, score, pixels }]
   rank(part, color, skip = -1, k = 8) {
     const n = this.x.rank(part, color, skip, k, this.scratch), f = this.floats(), out = [];

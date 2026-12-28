@@ -1,8 +1,9 @@
-import { loadSet, mul, inverse, near } from './data.js?v=13';
-import { Renderer } from './render.js?v=13';
-import { Solver, LENS } from './solver.js?v=13';
-import { Again } from './again.js?v=13';
-import { Book, saved, save, sha256 } from './book.js?v=13';
+import { loadSet, mul, inverse, near } from './data.js?v=14';
+import { Renderer } from './render.js?v=14';
+import { Solver, LENS } from './solver.js?v=14';
+import { Again } from './again.js?v=14';
+import { Joints, axes, swing } from './joints.js?v=14';
+import { Book, saved, save, sha256 } from './book.js?v=14';
 
 const $ = id => document.getElementById(id);
 function h(tag, props = {}, ...kids) {
@@ -200,10 +201,13 @@ function unit(key, i = k) {
   const s = S.run.steps[i]; if (!/^\d+$/.test(key) || showMain) return [];
   for (const [a, n] of s.units ?? []) if (n > 1) { const l = s.parts.slice(a, a + n).map(x => String(x[0])); if (l.includes(key)) return l; } return [];
 }
+function measure() {       // the box around everything that is being moved
+  const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9]; for (const b of pieces([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0])) for (let c = 0; c < 8; c++) { const v = S.parts[b.part].box, p = [0, 1, 2].map(j => v[c >> j & 1][j]); for (let r = 0; r < 3; r++) { const x = b.pose[4 * r] * p[0] + b.pose[4 * r + 1] * p[1] + b.pose[4 * r + 2] * p[2] + b.pose[4 * r + 3]; lo[r] = Math.min(lo[r], x); hi[r] = Math.max(hi[r], x); } } spot.box = [lo, hi];
+}
 async function startSpot(key, part, col, pose, why, whole = why === 'spot') {
   const mine = ++job, group = why === 'spot' ? unit(key) : [], back = pose && inverse(pose); spot = { key, part, color: col, pose, why, list: [], at: -1, from: pose, busy: true, group: group.length, whole, mates: [] };
   if (whole && group.length) spot.mates = bricks().filter(b => b.key !== key && group.includes(b.key)).map(b => ({ key: b.key, part: b.part, color: b.color, rel: mul(back, b.pose) }));
-  { const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9]; for (const b of pieces([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0])) for (let c = 0; c < 8; c++) { const v = S.parts[b.part].box, p = [0, 1, 2].map(j => v[c >> j & 1][j]); for (let r = 0; r < 3; r++) { const x = b.pose[4 * r] * p[0] + b.pose[4 * r + 1] * p[1] + b.pose[4 * r + 2] * p[2] + b.pose[4 * r + 3]; lo[r] = Math.min(lo[r], x); hi[r] = Math.max(hi[r], x); } } spot.box = [lo, hi]; }
+  measure();
   sel = key; mode = 'spot'; atHome || home(); panel(); redraw();
   await new Promise(r => setTimeout(r, 30)); let list = [];
   const same = (a, b) => spot.mates.length ? near(a, b, 1.5) : S.parts[S.index[part]].sym.some(y => near(mul(a, y), b, 1.5));
@@ -269,24 +273,52 @@ function dropAt(u, v, C, dragging = false, trust = 150) {
 function turnSpot() {         // next way round that still connects at about the same place, or a plain quarter turn
   // Turn on the spot where the turning began: a brick, or any part of a sub-build, stays as close as possible to where it was.
   const start = spot.turning && near(spot.turning.last, spot.pose, 0.01) ? spot.turning.start : spot.pose, mid = b => centre(b.pose, S.parts[b.part].box), was = pieces(start).map(mid), all = centre(start), gap = (a, b) => Math.hypot(...a.map((x, i) => x - b[i]));
-  const key = m => [0, 1, 2, 4, 5, 6, 8, 9, 10].map(i => Math.round(m[i])).join(), u = upAxis(cam.R), by = new Map(); core?.setModel(others());
-  for (const q of openPlaces()) { if (gap(q.c, all) > 48) continue; const d = Math.min(...pieces(q.pose).map((b, i) => gap(mid(b), was[i]))) + 0.2 * gap(q.c, all), k_ = key(q.pose); if (d < 32 && (!by.has(k_) || by.get(k_).d > d) && !clash(q.pose)) by.set(k_, { d, pose: q.pose, flat: Math.abs(q.pose[4 * u + u]) > 0.9 }); }
+  const key = m => [0, 1, 2, 4, 5, 6, 8, 9, 10].map(i => Math.round(m[i] * 10) + 0).join(), u = upAxis(cam.R), by = new Map(); core?.setModel(others());
+  // A long piece that flips on its clip or pin ends up far away, but it still sits on the same joint.
+  const net = new Joints(S.parts, others()), grip = net.grips(pieces(start)), loose = axes(grip).length ? grip : grip.filter(g => g.kind !== 'stud'), joint = new Set(loose.map(g => g.id)), reach = 2 * Math.hypot(...spot.box[0].map((v, i) => spot.box[1][i] - v)), shares = q => joint.size > 0 && gap(q.c, all) < reach && net.grips(pieces(q.pose)).some(g => joint.has(g.id));
+  const still = q => !spot.mates.length && S.parts[S.index[spot.part]].sym.some(y => near(mul(q, y), start));      // looks the same as the start
+  for (const q of openPlaces()) { const on = shares(q); if (!on && gap(q.c, all) > 48) continue; const d = Math.min(...pieces(q.pose).map((b, i) => gap(mid(b), was[i]))) + 0.2 * gap(q.c, all), k_ = key(q.pose); if ((on || d < 32) && !still(q.pose) && (!by.has(k_) || by.get(k_).d > d)) { const hit = clash(q.pose); if (hit && !(on && loose === grip)) continue; by.set(k_, { d: hit ? d + 1000 : d, hit, pose: q.pose, flat: Math.abs(q.pose[4 * u + u]) > 0.9 }); } }
   by.set(key(start), { ...by.get(key(start)), d: 0, pose: start, flat: Math.abs(start[4 * u + u]) > 0.9 });
   const L = [...by].sort((a, b) => b[1].flat - a[1].flat || (a[0] < b[0] ? -1 : 1)), i = L.findIndex(x => x[0] === key(spot.pose)); if (L.length < 2) return nudge('turn');
-  spot.pose = [...L[(i + 1) % L.length][1].pose]; spot.turning = { start, last: spot.pose }; spot.at = -1; if (spot.checked) spot.fit = fitOf(spot.pose); panel(); redraw();
+  const to = L[(i + 1) % L.length][1]; spot.tip = to.hit ? 'It runs into other bricks this way round. If it sits on an arm, use it and then turn the arm.' : null; spot.pose = [...to.pose]; spot.turning = { start, last: spot.pose }; spot.at = -1; if (spot.checked) spot.fit = fitOf(spot.pose); panel(); redraw();
 }
+// ---- Any angle: a piece that hangs on one clip, pin, hinge, ball or stud can turn about it, and takes along what hangs on it ----
+function hinge() {
+  if (spot.busy || !spot.pose) return null; if (spot.hinge && near(spot.hinge.last, spot.pose, 0.01)) return spot.hinge.axes.length ? spot.hinge : null;
+  const mine = pieces(spot.pose), keys = new Set(mine.map(b => b.key)), hung = new Joints(S.parts, [...others(), ...mine]).hanging(keys), off = new Set(hung.map(b => b.key)), rest = others().filter(b => !off.has(b.key));
+  spot.hinge = { axes: axes(new Joints(S.parts, rest).grips(mine)), n: 0, angle: 0, base: spot.pose, last: spot.pose, hung }; return spot.hinge.axes.length ? spot.hinge : null;
+}
+function setAngle(deg) {
+  const h_ = spot.hinge; if (h_.hung.length) { const back = inverse(spot.pose); spot.mates.push(...h_.hung.map(b => ({ key: b.key, part: b.part, color: b.color, rel: mul(back, b.pose), hung: true }))); h_.hung = []; spot.rest = spot.places = null; measure(); }
+  h_.angle = (deg + 540) % 360 - 180; spot.pose = h_.last = swing(h_.base, h_.axes[h_.n], h_.angle); spot.at = -1; spot.places = null; redraw();
+}
+function angled(deg) { setAngle(deg); if (spot.checked) spot.fit = fitOf(spot.pose); panel(); }
+function matchAngle() {      // the angle that explains the page best
+  const h_ = spot.hinge; setAngle(h_.angle); const start = h_.angle, look = L => { core.setModel(others()); return L.map(d => ({ d, pose: swing(h_.base, h_.axes[h_.n], d) })).filter(x => !clash(x.pose)).map(x => ({ d: x.d, fit: fitOf(x.pose) })).sort((a, b) => b.fit - a.fit)[0]; };
+  const a = look(Array.from({ length: 24 }, (_, i) => i * 15 - 180)), b = a && look([-10, -5, 0, 5, 10].map(d => a.d + d)); spot.tip = b ? null : 'It runs into other bricks at every angle.'; angled(b ? b.d : start);
+}
+function hingeRow() {
+  const h_ = hinge(); if (!h_) return ''; const say_ = h('span', { class: 'small' }, `${h_.angle}°`), r = h('input', { type: 'range', min: -180, max: 180, step: 5, value: h_.angle, 'aria-label': 'Angle', oninput: () => { setAngle(+r.value); say_.textContent = `${h_.angle}°`; }, onchange: () => angled(+r.value) });
+  return h('div', { class: 'hinge' }, h('span', { class: 'small' }, 'Angle'), btn('−', () => angled(h_.angle - 5)), r, btn('+', () => angled(h_.angle + 5)), say_, h_.axes.length > 1 ? btn('Other way', () => { const n = (h_.n + 1) % h_.axes.length; Object.assign(h_, { n, angle: 0, base: spot.pose, last: spot.pose }); panel(); }) : '', spot.checked ? btn('Match page', matchAngle) : '');
+}
+// A new pose for an added brick, seen at this step, kept at the step where it was added.
+const setAdded = (x, pose) => { x.pose = x.anchor == null || x.step > k ? pose : carry(pose, x.anchor, k, x.step); if (x.step > k) x.step = k; };
 function useSpot() {
+  if (spot.why === 'spot' && near(spot.pose, spot.from, 0.01)) return cancelSpot();      // nothing changed
   const { key, part, color: c, pose } = spot;
   if (spot.why === 'missing') { const near_ = bricks().filter(b => !b.added).map(b => [Math.hypot(...[3, 7, 11].map(i => b.pose[i] - pose[i])), +b.key]).sort((a, b) => a[0] - b[0])[0]; edits.added.push({ id: key, step: k, part, color: c, pose, anchor: near_ ? near_[1] : null }); }
-  else if (key[0] === 'm') Object.assign(edits.added.find(a => a.id === key), { part, color: c, step: k, pose });
+  else if (key[0] === 'm') { const x = edits.added.find(a => a.id === key); Object.assign(x, { part, color: c }); setAdded(x, pose); }
   else { const [p0, c0] = S.run.inst[key], e = { ...edits.bricks[key], step: k, pose }; if (part !== p0 || c !== c0) { e.part = part; e.color = c; } edits.bricks[key] = e; }
-  if (edits.bricks[key]) { delete edits.bricks[key].lead; delete edits.bricks[key].kept; for (const m of spot.mates) edits.bricks[m.key] = { ...edits.bricks[m.key], step: k, pose: mul(pose, m.rel), lead: key, kept: undefined };
+  for (const m of spot.mates) if (m.key[0] === 'm') { const x = edits.added.find(a => a.id === m.key), old = x.pose; setAdded(x, mul(pose, m.rel)); x.before = { lead: key, pose: old }; }
+    else if (key[0] === 'm') edits.bricks[m.key] = { ...edits.bricks[m.key], step: k, pose: mul(pose, m.rel), lead: key, kept: undefined };
+  if (edits.bricks[key]) { delete edits.bricks[key].lead; delete edits.bricks[key].kept; for (const m of spot.mates) if (m.key[0] !== 'm') edits.bricks[m.key] = { ...edits.bricks[m.key], step: k, pose: mul(pose, m.rel), lead: key, kept: undefined };
     // one brick taken out of a sub-build: the rest of it stays where it is shown, instead of being placed anew
     if (spot.why === 'spot' && !spot.whole) for (const b of others()) if (unit(key).includes(b.key) && !edits.bricks[b.key]) edits.bricks[b.key] = { step: k, pose: b.pose, lead: key, kept: true }; }
   delete edits.ok[k]; spot = null; sel = key; mode = 'brick'; keep(); panel(); redraw(); strip();
 }
 // Takes back the fix of a brick, and of the sub-build that was moved with it.
-function undoFix(key) { const lead = edits.bricks[key]?.lead ?? key; delete edits.bricks[key]; delete edits.bricks[lead]; for (const [i, e] of Object.entries(edits.bricks)) if (e.lead === lead) delete edits.bricks[i]; }
+function undoFix(key) { const lead = edits.bricks[key]?.lead ?? key; delete edits.bricks[key]; delete edits.bricks[lead]; for (const [i, e] of Object.entries(edits.bricks)) if (e.lead === lead) delete edits.bricks[i];
+  for (const x of edits.added) if (x.before?.lead === lead) { x.pose = x.before.pose; delete x.before; } }
 function cancelSpot() { const missing = spot.why === 'missing'; job++; spot = null; if (missing) sel = null; mode = sel ? 'brick' : 'step'; panel(); redraw(); }
 
 // ---- Panels ----
@@ -302,11 +334,11 @@ function panel() {
     const moved = spot.pose && spot.from && !near(spot.pose, spot.from, 0.01), pct = x => Math.round(x * 100) + '%';
     const how = book && s.view && !showMain ? 'Tap where it goes, on the page or the model, or drag it.' : 'Tap where it goes on the model, or drag it.';
     const msg = spot.busy ? 'Looking for spots on this page…' : spot.checked && spot.fit != null ? `Explains ${pct(spot.fit)} of the picture` + (spot.fit0 != null && moved ? `, my spot explains ${pct(spot.fit0)}` : '') : s.view?.arrows ? 'This picture has arrows, so I can’t check spots here.' : !book ? 'Open the booklet to have spots checked against the page.' : '';
-    p.replaceChildren(h('div', { class: 'row' }, h('h2', {}, spot.mates.length ? `Sub-build of ${spot.mates.length + 1} bricks` : title(S.index[spot.part])), btn('Cancel', cancelSpot), h('button', { onclick: useSpot, class: 'main', disabled: !spot.pose }, 'Use this spot')),
-      h('div', { class: 'tip' }, spot.tip ?? how), h('div', { class: 'small' }, msg, spot.group > 1 && !spot.busy ? [' ', h('a', { href: '#', onclick: e => { e.preventDefault(); startSpot(spot.key, spot.part, spot.color, spot.from, 'spot', !spot.whole); } }, spot.whole ? 'Move just one brick' : 'Move the whole sub-build')] : ''),
-      h('div', { class: 'pad' }, h('div', {}, btn('‹', () => go(spot.at < 0 ? 0 : spot.at - 1)), h('span', { class: 'small' }, spot.list.length ? spot.at < 0 ? `${say(spot.list.length, 'guess', 'guesses')}` : `${spot.tapped ? 'Nearby' : 'Guess'} ${spot.at + 1} of ${spot.list.length}` : 'No guesses'), btn('›', () => go(spot.at + 1))),
+    p.replaceChildren(h('div', { class: 'row' }, h('h2', {}, spot.mates.some(m => !m.hung) ? `Sub-build of ${spot.mates.length + 1} bricks` : title(S.index[spot.part])), btn('Cancel', cancelSpot), h('button', { onclick: useSpot, class: 'main', disabled: !spot.pose }, 'Use this spot')),
+      h('div', { class: 'tip' }, spot.tip ?? how), h('div', { class: 'small' }, msg, spot.mates.some(m => m.hung) ? `${msg ? '. ' : ''}${say(spot.mates.filter(m => m.hung).length, 'attached brick')} ${spot.mates.filter(m => m.hung).length > 1 ? 'turn' : 'turns'} with it.` : '', spot.group > 1 && !spot.busy ? [' ', h('a', { href: '#', onclick: e => { e.preventDefault(); startSpot(spot.key, spot.part, spot.color, spot.from, 'spot', !spot.whole); } }, spot.whole ? 'Move just one brick' : 'Move the whole sub-build')] : ''),
+      hingeRow(), h('div', { class: 'pad' }, h('div', {}, btn('‹', () => go(spot.at < 0 ? 0 : spot.at - 1)), h('span', { class: 'small' }, spot.list.length ? spot.at < 0 ? `${say(spot.list.length, 'guess', 'guesses')}` : `${spot.tapped ? 'Nearby' : 'Guess'} ${spot.at + 1} of ${spot.list.length}` : 'No guesses'), btn('›', () => go(spot.at + 1))),
         btn('↻ Turn', turnSpot), h('button', { 'aria-pressed': String(!!spot.half), onclick: () => { spot.half = !spot.half; panel(); } }, '½ stud'), ...[['↖', 'nw'], ['↗', 'ne'], ['↙', 'sw'], ['↘', 'se'], ['▲', 'up', 'Up a plate'], ['▼', 'down', 'Down a plate']].map(([t, d, l]) => h('button', { onclick: () => nudge(d), 'aria-label': l ?? 'Move ' + d }, t))));
-    if (!spot.list.length) p.querySelectorAll('.pad div button').forEach(b => b.disabled = true); if (spot.busy) p.querySelectorAll('.pad button, .main').forEach(b => b.disabled = true); return;
+    if (!spot.list.length) p.querySelectorAll('.pad > div button').forEach(b => b.disabled = true); if (spot.busy) p.querySelectorAll('.pad button, .main').forEach(b => b.disabled = true); return;
   }
   if (mode === 'brick' && sel) {
     const b = find(sel); if (!b) { sel = null; mode = 'step'; return panel(); }
@@ -385,7 +417,7 @@ const count = () => { $('review').textContent = `Fixes: ${total()}`; };
 function fixes() {
   const no = i => S.run.steps[i].no, name = (p, c) => `${color(c)} ${S.parts[S.index[p]]?.name ?? p}`, out = [], r = p => p.map(x => +x.toFixed(3));
   for (const [id, e] of Object.entries(edits.bricks)) { const [p, c] = S.run.inst[id], was = poseAt(e.step, +id), kind = e.kept ? 'kept' : e.removed ? 'extra' : e.part ? (e.part === p ? 'wrong_colour' : 'wrong_part') : 'wrong_place';
-    out.push({ id: 'b' + id, i: e.step, kept: e.kept, text: `${name(p, c)}: ` + (e.removed ? 'should not be here' : e.part ? `is really ${name(e.part, e.color)}` : e.lead ? 'moved with its sub-build' : 'is in the wrong spot'), undo: () => undoFix(id), data: { step: no(e.step), index: e.step, kind, inst: +id, part: p, color: c, was, ...(e.part && { new_part: e.part, new_color: e.color }), ...(e.pose && { pose: r(e.pose) }) } }); }
+    out.push({ id: 'b' + id, i: e.step, kept: e.kept, text: `${name(p, c)}: ` + (e.removed ? 'should not be here' : e.part ? `is really ${name(e.part, e.color)}` : e.lead ? 'moved with its sub-build' : e.pose && near(e.pose, poseAt(e.step, +id) ?? e.pose.map(() => 1e9), 0.5) ? 'back to the spot where I had it at first' : 'is in the wrong spot'), undo: () => undoFix(id), data: { step: no(e.step), index: e.step, kind, inst: +id, part: p, color: c, was, ...(e.part && { new_part: e.part, new_color: e.color }), ...(e.pose && { pose: r(e.pose) }) } }); }
   for (const a of edits.added) out.push({ id: a.id, i: a.step, text: `${name(a.part, a.color)}: missing`, undo: () => edits.added = edits.added.filter(x => x !== a), data: { step: no(a.step), index: a.step, kind: 'missing', part: a.part, color: a.color, pose: r(a.pose), anchor: a.anchor } });
   for (const [id, j] of Object.entries(edits.reads)) { const [i, n] = id.split(':').map(Number), q = S.run.steps[i].reads[n]; out.push({ id: 'r' + id, i, text: `Read ${S.run.inventory[q.inv].name}, but it is ${S.run.inventory[j].name}`, undo: () => delete edits.reads[id], data: { step: no(i), index: i, kind: 'misread_piece', read: n, page: S.run.steps[i].page, bbox: q.bbox, was: S.run.inventory[q.inv].id, element: S.run.inventory[j].id } }); }
   for (const [i, t] of Object.entries(edits.notes)) out.push({ i: +i, text: `Note: ${t}`, undo: () => delete edits.notes[i], data: { step: no(i), index: +i, kind: 'note', text: t } });
@@ -449,7 +481,7 @@ async function startGpu() {
 function fail(e) { console.error(e); $('fail').textContent = e.message; $('fail').hidden = false; }
 
 (async () => {
-  index = await (await fetch('sets/index.json', { cache: 'no-cache' })).json(); $('sets').replaceChildren(...index.map(s => h('option', { value: s.set }, `${s.title} (${s.set})`)));
+  index = await (await fetch('sets/index.json', { cache: 'no-cache' })).json(); $('sets').replaceChildren(...index.map(s => h('option', { value: s.set }, `${s.title} (${s.set}${s.unfinished ? ', unfinished' : ''})`)));
   await startGpu();
   let id; try { id = localStorage.getItem('set'); } catch {} await openSet(index.some(s => s.set === id) ? id : index[0].set);
 })().catch(fail);

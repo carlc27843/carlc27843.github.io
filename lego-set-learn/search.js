@@ -201,8 +201,10 @@ export class Search {
           const all = m => [...nBase, ...units.flatMap(u => m.get(u) ?? u)], u = m => this.unexplained(view, all(m)); let best = u(build);
           let ahead = null; const nx = run.steps[s + 1];      // the next picture often shows better where a brick went, but it must not make this one fit worse
           if (nx?.view && !nx.view.arrows && !view.arrows && !!nx.main === !!step.main && nx.parts.some(([i]) => base.has(i))) { ahead = await this.see(run, s + 1, picture); if (ahead) { ahead = this.lookFrom(ahead, nBase, want, false); ahead = ahead.fit < Math.min(.42, view.fit + .06) ? { ...ahead, weight: .7 } : null; } }
+          // Looking at the next picture as well can take twenty times as long (large plates on a wide floor): not when one picture alone is slow already.
+          const t1 = now(), plain = view.arrows ? null : (lost.length ? null : this.oneByOne(view, all(build), units, now)) ?? this.place(view, nBase, units, null).added; if (now() - t1 > 1500) ahead = null;
           for (const a of view.arrows ? [] : ahead ? [ahead, null] : [null]) {      // bricks that hover over an arrow cannot be compared like this
-            const other = this.sort(units, this.place(view, nBase, units, a).added), differ = units.filter(x => other.has(x) && !(build.get(x) ?? x).every((b, m) => this.alike(b, other.get(x)[m].pose)));
+            const other = this.sort(units, a ? this.place(view, nBase, units, a).added : plain), differ = units.filter(x => other.has(x) && !(build.get(x) ?? x).every((b, m) => this.alike(b, other.get(x)[m].pose)));
             if (!differ.length) continue;
             // A brick that would only turn where it sits needs a clearer reason: the pictures show too little of a print to tell its front from its back.
             const need = x => (build.get(x) ?? x).every((b, m) => [3, 7, 11].every(j => Math.abs(b.pose[j] - other.get(x)[m].pose[j]) < 1)) ? .02 : gain;
@@ -236,14 +238,22 @@ export class Search {
   }
   blocked(b, others) { return others.length > 0 && this.call('clash', ...this.list(others), b.part, new Float64Array(toCore(b.pose)), .05, { out: Uint8Array, n: others.length })[0] > 0; }
   // Does one of these bricks hold the other?
-  holds(a, b) {
+  holds(a, b, studs = false) {
     const pts = x => { const m = x.pose, turn = v => [0, 1, 2].map(r => m[4 * r] * v[0] + m[4 * r + 1] * v[1] + m[4 * r + 2] * v[2]); return this.con[x.part].map(c => ({ ...c, a: turn(c.a), p: turn(c.p).map((v, r) => v + m[4 * r + 3]) })); }, B = pts(b);
-    return pts(a).some(p => B.some(q => { if (!this.mates(p.type, q.type)) return false; const d = p.p.map((v, r) => v - q.p[r]), dot = p.a[0] * q.a[0] + p.a[1] * q.a[1] + p.a[2] * q.a[2], len = Math.hypot(...d); if (p.stud) return len < 3 && dot > .95; const along = d[0] * q.a[0] + d[1] * q.a[1] + d[2] * q.a[2]; return Math.abs(dot) > .9 ? Math.sqrt(Math.max(len * len - along * along, 0)) < 3 && Math.abs(along) < 30 : len < 3; }));
+    return pts(a).some(p => B.some(q => { if (!this.mates(p.type, q.type) || studs && !p.stud) return false; const d = p.p.map((v, r) => v - q.p[r]), dot = p.a[0] * q.a[0] + p.a[1] * q.a[1] + p.a[2] * q.a[2], len = Math.hypot(...d); if (p.stud) return len < 3 && dot > .95; const along = d[0] * q.a[0] + d[1] * q.a[1] + d[2] * q.a[2]; return Math.abs(dot) > .9 ? Math.sqrt(Math.max(len * len - along * along, 0)) < 3 && Math.abs(along) < 30 : len < 3; }));
+  }
+  // A brick put in by hand that hangs only from a clip, pin, hinge or ball: it can swing aside, so it is not in the way of a recorded brick.
+  swings(b, others) { const on = others.filter(o => o !== b && (this.holds(o, b) || this.holds(b, o))); return on.length > 0 && !on.some(o => this.holds(o, b, true) || this.holds(b, o, true)); }
+  // Many pieces at once, or several ready-made groups, can take minutes to place together. Where even one after the other is slow, that has to do:
+  // each is looked up with all the others in their place. Returns null where placing them together is quick enough.
+  oneByOne(view, A, units, now) {
+    if (units.length < 5 && !(units.length > 2 && units.some(u => u.length > 1))) return null; const t = now(), out = [];
+    for (const u of units) out.push(...this.place(view, A.filter(b => !u.includes(b)), [u], null, { beam: 1 }).added); return now() - t > 2500 ? out : null;
   }
   // The units that can stay where they were recorded, given the build as it is now.
   standing(A, units, want) {
     const there = b => want.has(b.i) && this.alike({ ...b, pose: want.get(b.i) }, b.pose), changed = A.filter(b => !there(b)); if (!changed.length) return [...units];
-    const was = A.filter(b => want.has(b.i)).map(b => ({ ...b, pose: want.get(b.i) })), ok = units.filter(u => !u.some(b => this.blocked(b, changed)));
+    const was = A.filter(b => want.has(b.i)).map(b => ({ ...b, pose: want.get(b.i) })), firm = changed.filter(b => want.has(b.i) || !this.swings(b, A)), ok = units.filter(u => !u.some(b => this.blocked(b, firm)));
     const reach = (from, list) => { const got = new Set(); let front = from; while (front.length) { const next = list.filter(u => !got.has(u) && u.some(b => front.some(a => this.holds(a, b)))); next.forEach(u => got.add(u)); front = next.flat(); } return got; };
     const before = reach(was, units), now = reach(A, ok); return ok.filter(u => now.has(u) || !before.has(u));
   }

@@ -57,3 +57,4 @@ dialog ul { padding: 0; margin: 8px 0; list-style: none; } dialog li { display: 
 #again { display: flex; align-items: center; gap: 8px; padding: 0 10px 6px; font-size: 14px; } #again span { flex: 1; } #again button { min-height: 36px; padding: 3px 12px; }
 #strip .wait { background-image: repeating-linear-gradient(135deg, transparent 0 3px, rgb(255 255 255 / .75) 3px 6px); }
 #strip .new { margin-left: 8px; }
+#panel .row:has(~ .hinge) h2 { -webkit-line-clamp: 2; } .hinge { display: flex; align-items: center; gap: 6px; max-width: 480px; margin-top: 4px; } .hinge input { flex: 1; min-width: 60px; accent-color: var(--act); } .hinge button { min-width: 40px; min-height: 38px; padding: 3px 8px; font-size: 14px; } .hinge > :nth-child(5) { min-width: 36px; text-align: right; }

@@ -1,5 +1,12 @@
 [
  {
+  "set": "40386",
+  "title": "Batman",
+  "steps": 41,
+  "sha256": "02404291120243df37a874df1fbd24c0f775fb83021f849cb1b28ce35ec84b53",
+  "booklet": "https://www.lego.com/cdn/product-assets/product.bi.core.pdf/6327708.pdf"
+ },
+ {
   "set": "41590",
   "title": "Iron Man",
   "steps": 26,
@@ -58,8 +65,9 @@
  {
   "set": "75892",
   "title": "McLaren Senna",
-  "steps": 17,
+  "steps": 86,
   "sha256": "83986c28f355dba84f782970d8d635a8a61af3bd5d1d716bef4e814ba687ebd5",
-  "booklet": "https://www.lego.com/cdn/product-assets/product.bi.core.pdf/6267103.pdf"
+  "booklet": "https://www.lego.com/cdn/product-assets/product.bi.core.pdf/6267103.pdf",
+  "unfinished": true
  }
 ]

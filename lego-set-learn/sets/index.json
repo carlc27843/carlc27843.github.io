@@ -35,11 +35,25 @@
   "booklet": "https://www.lego.com/cdn/product-assets/product.bi.core.pdf/6282733.pdf"
  },
  {
+  "set": "40441",
+  "title": "Shorthair Cat and Kitten",
+  "steps": 78,
+  "sha256": "31d5504973034a42ca31bc83586445e11427b248f69242631245f9c30e230b08",
+  "booklet": "https://www.lego.com/cdn/product-assets/product.bi.core.pdf/6351694.pdf"
+ },
+ {
   "set": "75878",
   "title": "Bugatti Chiron",
   "steps": 62,
   "sha256": "5951e5f7260fdf6f5f0e8f23be20c5138ecc5ad676a8d77b0061cc29c1bf754f",
   "booklet": "https://www.lego.com/cdn/product-assets/product.bi.core.pdf/6194462.pdf"
+ },
+ {
+  "set": "75895",
+  "title": "1974 Porsche 911 Turbo 3.0",
+  "steps": 54,
+  "sha256": "edfbf2f5849484d1480b68eb50d196c710ac7c138abc8e9ede736bb5e447ac98",
+  "booklet": "https://www.lego.com/cdn/product-assets/product.bi.core.pdf/6296005.pdf"
  },
  {
   "set": "75892",

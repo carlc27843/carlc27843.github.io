@@ -1,8 +1,8 @@
-import { loadSet, mul, inverse, near } from './data.js?v=12';
-import { Renderer } from './render.js?v=12';
-import { Solver, LENS } from './solver.js?v=12';
-import { Again } from './again.js?v=12';
-import { Book, saved, save, sha256 } from './book.js?v=12';
+import { loadSet, mul, inverse, near } from './data.js?v=13';
+import { Renderer } from './render.js?v=13';
+import { Solver, LENS } from './solver.js?v=13';
+import { Again } from './again.js?v=13';
+import { Book, saved, save, sha256 } from './book.js?v=13';
 
 const $ = id => document.getElementById(id);
 function h(tag, props = {}, ...kids) {
@@ -321,12 +321,13 @@ function panel() {
   p.replaceChildren(s.reads.length ? h('div', { class: 'pieces' }, s.reads.map((r, i) => { const e = edits.reads[k + ':' + i], v = S.run.inventory[e ?? r.inv], l = e != null ? 'sure' : readScore(r), slot = h('div', { class: 'none' }, book ? '' : 'booklet not open');
       if (book) book.crop(s.page, r.bbox, 3).then(c => slot.isConnected && slot.replaceWith(c)).catch(() => {});
       return pieceCard(v, () => { mark(r.bbox); choose(`I read this as ${r.qty}× ${v.name}. What is it?`, (x, j) => { if (j === r.inv) delete edits.reads[k + ':' + i]; else edits.reads[k + ':' + i] = j; delete edits.ok[k]; keep(); panel(); strip(); }, r.cands.map(c => c[1])); }, { qty: r.qty, left: slot, cls: l, tag: e != null ? 'Corrected' : word[l] }); })) : h('div', { class: 'row' }, 'I read no new pieces on this step.'),
-    stuck ? h('div', { class: 'small bad' }, `I found no spot for ${say(stuck, 'piece')}: ${s.skipped.map(x => skipped(x)).join(', ')}`) : '',
+    stuck ? h('div', { class: 'small bad' }, `I found no spot for ${say(stuck, 'piece')}: ${tally(s.skipped.map(x => skipped(x))).join(', ')}`) : '',
     h('div', { class: 'row' }, h('button', { class: edits.ok[k] ? '' : 'main', 'aria-pressed': String(!!edits.ok[k]), onclick: () => { if (edits.ok[k]) delete edits.ok[k]; else edits.ok[k] = true; keep(); strip(); if (edits.ok[k] && k < S.run.steps.length - 1) goStep(k + 1); else panel(); } }, edits.ok[k] ? '✓ Marked right' : 'All right'),
       btn('Brick missing', () => choose('Which piece is missing?', v => startSpot('m' + Date.now().toString(36), v.part, v.color, null, 'missing'), [...new Set(s.reads.map((r, i) => edits.reads[k + ':' + i] ?? r.inv))])), btn(edits.notes[k] ? 'Edit note' : 'Note', note), next >= 0 && btn('Next doubt ›', () => goStep(next))),
     s.moved ? h('div', { class: 'small' }, solvedAgain()) : '',
     h('div', { class: 'small' }, 'Tap a brick or a piece to correct it. ', h('a', { href: '#', onclick: about }, 'About')));
 }
+const tally = l => [...new Set(l)].map(x => { const n = l.filter(y => y === x).length; return n > 1 ? `${n}× ${x}` : x; });
 // A piece without a spot: ("part", colour) as the solver writes it, a ready-made group (@...), or a LEGO element with its name.
 function skipped([id, text]) {
   const m = /^\('([^']+)', (-?\d+)\)$/.exec(id); if (!m) return text ?? id; if (m[1][0] === '@') return 'a sub-build';

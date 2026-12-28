@@ -34,7 +34,7 @@ struct Brick { int part, color; float M[12]; Sprite sp; };     // M is a 3x4 mat
 static Part parts[600]; static int nparts;
 static float pal[1200][3]; static u8 lite[1200];
 static Brick model[1200]; static int nmodel;
-static float R[9], S, OX, OY;
+static float R[9], S, OX, OY, Z0, LENS;                                // LENS: distance of the camera, 0 for none (seen from infinitely far)
 static int W, H; static float *T, *LO, *HI, *E0; static u8* BACK;    // the picture
 static float *Z, *E; static int* ID;                                   // the drawing on top of it
 static float bg[3];
@@ -46,7 +46,9 @@ API int add_part(const int16_t* tri, int nv, const Con* con, int nc, const float
   Part& p = parts[nparts]; p = {tri, nv, con, nc, sym, ns, grid, {dx, dy, dz}, {lx, ly, lz}, pts, np, r}; return nparts++;
 }
 API void set_color(int c, float r, float g, float b, int l) { if (c >= 0 && c < 1200) { pal[c][0] = r; pal[c][1] = g; pal[c][2] = b; lite[c] = l; } }
-API void set_view(const float* r, float s, float ox, float oy) { for (int i = 0; i < 9; i++) R[i] = r[i]; S = s; OX = ox; OY = oy; }
+API void set_view(const float* r, float s, float ox, float oy, float z0, float lens) { for (int i = 0; i < 9; i++) R[i] = r[i]; S = s; OX = ox; OY = oy; Z0 = z0; LENS = lens; }
+// Nearer things are drawn larger; z is the depth from the middle of the build.
+static inline float size_at(float z) { return LENS > 0 ? LENS / (LENS + z) : 1.f; }
 API void clear_model() { nmodel = 0; }
 API int add_brick(int part, int color, const float* m) { if (nmodel >= 1200) return -1; Brick& b = model[nmodel]; b.part = part; b.color = color; for (int i = 0; i < 12; i++) b.M[i] = m[i]; b.sp.z = 0; return nmodel++; }
 
@@ -74,16 +76,17 @@ API void set_picture(const u8* px, int w, int h, float* store) {
   }
 }
 static inline float err(const float* c, int i) {
-  if (BACK[i]) return 1.6f;                 // empty paper: nothing may be drawn here
   const float *t = T + 3 * i, *l = LO + 3 * i, *h = HI + 3 * i; float a = 0, q = 0;
   for (int j = 0; j < 3; j++) { a += fabs_(c[j] - t[j]); q += mx(0.f, l[j] - c[j]) + mx(0.f, c[j] - h[j]); }
-  return soft(.2f * a + .8f * q);
+  float d = .2f * a + .8f * q; return BACK[i] ? mn(1.6f, soft(d) + .15f + mx(0.f, d - 12) * .08f) : soft(d);      // empty paper: nothing much may be drawn here
 }
 // One part, turned by 3x3 A (view times pose), drawn with outlines on its own.
-static Sprite sprite(const Part& p, int own, const float* A) {
+// e: where its origin is, seen from the middle of the picture (right, down, depth).
+static Sprite sprite(const Part& p, int own, const float* A, const float* e = 0) {
+  static const float O[3] = {0, 0, 0}; if (!e) e = O; const float g0 = size_at(e[2]);
   uintptr_t scratch;
   float x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
-  for (int i = 0; i < p.nv; i++) { const int16_t* v = p.tri + 6 * i; float a = v[0] * .05f, b = v[1] * .05f, c = v[2] * .05f, x = (A[0] * a + A[1] * b + A[2] * c) * S, y = (A[3] * a + A[4] * b + A[5] * c) * S; x0 = mn(x0, x); x1 = mx(x1, x); y0 = mn(y0, y); y1 = mx(y1, y); }
+  for (int i = 0; i < p.nv; i++) { const int16_t* v = p.tri + 6 * i; float a = v[0] * .05f, b = v[1] * .05f, c = v[2] * .05f, g = size_at(A[6] * a + A[7] * b + A[8] * c + e[2]), x = ((A[0] * a + A[1] * b + A[2] * c + e[0]) * g - e[0] * g0) * S, y = ((A[3] * a + A[4] * b + A[5] * c + e[1]) * g - e[1] * g0) * S; x0 = mn(x0, x); x1 = mx(x1, x); y0 = mn(y0, y); y1 = mx(y1, y); }
   Sprite s; s.ox = (int)floor_(x0) - 1; s.oy = (int)floor_(y0) - 1; s.W = (int)ceil_(x1) + 2 - s.ox; s.H = (int)ceil_(y1) + 2 - s.oy; int n = s.W * s.H, w = s.W;
   s.z = make<float>(n); s.rgb = make<float>(3 * n); s.m = make<u8>(n); s.area = 0;
   scratch = mark(); float* nn = make<float>(3 * n); int16_t* cc = make<int16_t>(n); u8* sd = make<u8>(n);
@@ -94,6 +97,7 @@ static Sprite sprite(const Part& p, int own, const float* A) {
     float e1[3], e2[3], N[3]; for (int r = 0; r < 3; r++) { e1[r] = q[1][r] - q[0][r]; e2[r] = q[2][r] - q[0][r]; }
     N[0] = e1[1] * e2[2] - e1[2] * e2[1]; N[1] = e1[2] * e2[0] - e1[0] * e2[2]; N[2] = e1[0] * e2[1] - e1[1] * e2[0];
     float L = sqrt_(N[0] * N[0] + N[1] * N[1] + N[2] * N[2]); if (L < 1e-6f) continue; for (int r = 0; r < 3; r++) N[r] /= L;
+    for (int k = 0; k < 3; k++) { float g = size_at(q[k][2] + e[2]); q[k][0] = (q[k][0] + e[0]) * g - e[0] * g0; q[k][1] = (q[k][1] + e[1]) * g - e[1] * g0; }
     float X0 = q[0][0] * S - s.ox, Y0 = q[0][1] * S - s.oy, X1 = q[1][0] * S - s.ox, Y1 = q[1][1] * S - s.oy, X2 = q[2][0] * S - s.ox, Y2 = q[2][1] * S - s.oy, D = (X1 - X0) * (Y2 - Y0) - (X2 - X0) * (Y1 - Y0);
     if (fabs_(D) < 1e-6f) continue;
     int xa = mx(0, (int)ceil_(mn(X0, mn(X1, X2)) - .5f)), xb = mn(s.W - 1, (int)floor_(mx(X0, mx(X1, X2)) - .5f)), ya = mx(0, (int)ceil_(mn(Y0, mn(Y1, Y2)) - .5f)), yb = mn(s.H - 1, (int)floor_(mx(Y0, mx(Y1, Y2)) - .5f));
@@ -108,28 +112,29 @@ static Sprite sprite(const Part& p, int own, const float* A) {
   static const int DY[4] = {0, 1, 0, -1}, DX[4] = {1, 0, -1, 0};
   for (int y = 0; y < s.H; y++) for (int x = 0; x < s.W; x++) {
     int i = y * w + x; if (cc[i] < 0) continue;
-    s.m[i] = 1; s.area++; bool e = false; const float* a = nn + 3 * i;
+    s.m[i] = 1; s.area++; int edge = 0;          // how many neighbours lie across a line; 9 for the rim of a stud, whose lines are solid
+    const float* a = nn + 3 * i;
     for (int k = 0; k < 4; k++) {
       int yy = y + DY[k], xx = x + DX[k]; if (yy < 0 || xx < 0 || yy >= s.H || xx >= s.W) continue;
-      int j = yy * w + xx; if (cc[j] < 0) { e = true; continue; }
+      int j = yy * w + xx; if (cc[j] < 0) { edge++; continue; }
       const float* b = nn + 3 * j; float d = fabs_(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]);
-      if (cc[j] != cc[i] || sd[j] != sd[i] || d < .75f || fabs_(s.z[i] - s.z[j]) > 6) e = true;
+      if (cc[j] != cc[i] || sd[j] != sd[i]) edge += 9; else if (d < .75f || fabs_(s.z[i] - s.z[j]) > 6) edge++;
     }
     int c = cc[i] < 1200 ? cc[i] : 0; float* o = s.rgb + 3 * i; bool L = lite[c];
-    if (e) o[0] = o[1] = o[2] = L ? 170.f : 35.f;
+    if (edge && (L || edge > 8)) o[0] = o[1] = o[2] = L ? 170.f : 35.f;
     else if (sd[i] && !L) o[0] = o[1] = o[2] = 25.f;
     else {
       float up = fabs_(a[1] * .819152f + a[2] * .573576f); up *= up;
       float nx = a[0] * (a[2] > 0 ? -1.f : 1.f) / mx(sqrt_(mx(1 - up, 0.f)), 1e-3f), q = up * .965f + (1 - up) * mn(mx(.96087f + .068208f * nx, .9f), 1.f);
       for (int j = 0; j < 3; j++) o[j] = mn(255.f, pal[c][j] * q);
+      if (edge) { float t = edge < 2 ? .45f : edge < 3 ? .6f : .82f; for (int j = 0; j < 3; j++) o[j] += t * (35 - o[j]); }      // a thin line is not solid black at this size
     }
   }
   release(scratch); return s;
 }
 static void mul(const float* A, const float* M, float* o) { for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++) o[3 * r + c] = A[3 * r] * M[c] + A[3 * r + 1] * M[4 + c] + A[3 * r + 2] * M[8 + c]; }
-static void where(const float* t, int& x, int& y, float& z) {
-  x = rnd((R[0] * t[0] + R[1] * t[1] + R[2] * t[2]) * S + OX); y = rnd((R[3] * t[0] + R[4] * t[1] + R[5] * t[2]) * S + OY); z = R[6] * t[0] + R[7] * t[1] + R[8] * t[2];
-}
+static void seen(const float* t, float* e) { e[0] = R[0] * t[0] + R[1] * t[1] + R[2] * t[2] + (OX - .5f * W) / S; e[1] = R[3] * t[0] + R[4] * t[1] + R[5] * t[2] + (OY - .5f * H) / S; e[2] = R[6] * t[0] + R[7] * t[1] + R[8] * t[2] - Z0; }
+static void where(const float* t, int& x, int& y, float& z) { float e[3]; seen(t, e); float g = size_at(e[2]) * S; x = rnd(.5f * W + e[0] * g); y = rnd(.5f * H + e[1] * g); z = e[2]; }
 static void paste(const Sprite& s, int x0, int y0, float dz, int id) {
   for (int y = mx(0, -y0); y < s.H && y + y0 < H; y++) for (int x = mx(0, -x0); x < s.W && x + x0 < W; x++) {
     int k = y * s.W + x, i = (y + y0) * W + x + x0; if (!s.m[k] || s.z[k] + dz >= Z[i] - .05f) continue;
@@ -140,7 +145,7 @@ static void paste(const Sprite& s, int x0, int y0, float dz, int id) {
 API float draw(int skip) {
   int n = W * H; float a = 0, b = 0; for (int i = 0; i < n; i++) { Z[i] = 1e9f; E[i] = E0[i]; ID[i] = -1; a += E0[i]; }
   for (int k = 0; k < nmodel; k++) if (k != skip) {
-    Brick& m = model[k]; uintptr_t t = mark(); float A[9], t3[3] = {m.M[3], m.M[7], m.M[11]}; mul(R, m.M, A); Sprite s = sprite(parts[m.part], m.color, A); int x, y; float z; where(t3, x, y, z); paste(s, x + s.ox, y + s.oy, z, k); release(t);
+    Brick& m = model[k]; uintptr_t t = mark(); float A[9], t3[3] = {m.M[3], m.M[7], m.M[11]}; mul(R, m.M, A); float e[3]; seen(t3, e); Sprite s = sprite(parts[m.part], m.color, A, e); int x, y; float z; where(t3, x, y, z); paste(s, x + s.ox, y + s.oy, z, k); release(t);
   }
   for (int i = 0; i < n; i++) b += E[i];
   return a > 0 ? b / a : 0;
@@ -251,7 +256,7 @@ API int places(int part, int skip, float** where) {
 }
 // How much one more brick would change the summed error of the last draw (negative is better).
 API float gain(int part, int color, const float* M) {
-  uintptr_t m = mark(); float A[9], t[3] = {M[3], M[7], M[11]}, z; int x, y; mul(R, M, A); Sprite s = sprite(parts[part], color, A); ::where(t, x, y, z); float g = fit(s, x + s.ox, y + s.oy, z, 1).gain; release(m); return g;
+  uintptr_t m = mark(); float A[9], t[3] = {M[3], M[7], M[11]}, z; int x, y; mul(R, M, A); float e[3]; seen(t, e); Sprite s = sprite(parts[part], color, A, e); ::where(t, x, y, z); float g = fit(s, x + s.ox, y + s.oy, z, 1).gain; release(m); return g;
 }
 API float picture_error() { float a = 0; for (int i = 0; i < W * H; i++) a += E0[i]; return a; }
 // The best places for one brick, given the rest of the model (without `skip`). Writes up to K rows of 3x4 matrix, score (lower is better)

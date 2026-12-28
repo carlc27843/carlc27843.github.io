@@ -1,6 +1,6 @@
-// Draws the model with WebGPU: flat plastic colours and dark outlines, seen without perspective like the booklet.
+// Draws the model with WebGPU: flat plastic colours and dark outlines, seen like in the booklet: from far away, with a slight perspective.
 const SHADER = /* wgsl */`
-struct View { r0: vec4f, r1: vec4f, r2: vec4f, a: vec4f, b: vec4f };   // rotation; a = scale, offset x, offset y, line width; b = width, height, depth centre, depth range
+struct View { r0: vec4f, r1: vec4f, r2: vec4f, a: vec4f, b: vec4f, c: vec4f };   // rotation; a = scale, offset x, offset y, line width; b = width, height, depth centre, depth range; c = middle of the picture x, y, depth there, camera distance (0: no perspective)
 struct Brick { m0: vec4f, m1: vec4f, m2: vec4f, color: vec4f, line: vec4f, fade: vec4f };   // fade = how far to mix towards paper, own-colour only flag
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<storage, read> bricks: array<Brick>;
@@ -10,8 +10,9 @@ const PAPER = vec3f(0.93, 0.955, 0.97);
 fn eye(p: vec3f) -> vec3f { return vec3f(dot(view.r0.xyz, p), dot(view.r1.xyz, p), dot(view.r2.xyz, p)); }
 fn place(b: Brick, p: vec3f) -> vec3f { let v = vec4f(p, 1); return eye(vec3f(dot(b.m0, v), dot(b.m1, v), dot(b.m2, v))); }
 fn clip(e: vec3f) -> vec4f {
-  let x = e.x * view.a.x + view.a.y; let y = e.y * view.a.x + view.a.z;
-  return vec4f(x / view.b.x * 2 - 1, 1 - y / view.b.y * 2, clamp((e.z - view.b.z) / view.b.w * 0.5 + 0.5, 0, 1), 1);
+  var p = e.xy * view.a.x + view.a.yz; var z = e.z;
+  if (view.c.w > 0) { let g = view.c.w / (view.c.w + z - view.c.z); p = view.c.xy + (p - view.c.xy) * g; z = view.c.w * (1 - g); }      // this depth stays linear across the picture
+  return vec4f(p.x / view.b.x * 2 - 1, 1 - p.y / view.b.y * 2, clamp((z - view.b.z) / view.b.w * 0.5 + 0.5, 0, 1), 1);
 }
 struct Face { @builtin(position) pos: vec4f, @location(0) n: vec3f, @location(1) @interpolate(flat) color: vec4f, @location(2) @interpolate(flat) fade: vec4f };
 @vertex fn faceV(@builtin(instance_index) i: u32, @location(0) p: vec4<i32>, @location(1) n: vec4f) -> Face {
@@ -50,7 +51,7 @@ export class Renderer {
   setup() {
     const d = this.device, module = d.createShaderModule({ code: SHADER });
     this.layout = d.createBindGroupLayout({ entries: [
-      { binding: 0, visibility: 3, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 80 } }, { binding: 1, visibility: 1, buffer: { type: 'read-only-storage' } }, { binding: 2, visibility: 1, buffer: { type: 'read-only-storage' } }] });
+      { binding: 0, visibility: 3, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 96 } }, { binding: 1, visibility: 1, buffer: { type: 'read-only-storage' } }, { binding: 2, visibility: 1, buffer: { type: 'read-only-storage' } }] });
     const layout = d.createPipelineLayout({ bindGroupLayouts: [this.layout] }), multisample = { count: 4 };
     const blend = { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one' } }, depth = { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less-equal' };
     this.faces = d.createRenderPipeline({ layout, multisample, depthStencil: { ...depth, depthBias: 1, depthBiasSlopeScale: 1 }, primitive: { topology: 'triangle-list', cullMode: 'none' },
@@ -68,7 +69,7 @@ export class Renderer {
     this.shape = d.createBuffer({ size: (body.byteLength + 3) & ~3, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST }); d.queue.writeBuffer(this.shape, 0, body, 0, body.byteLength & ~3);
     const pal = new Float32Array(1200 * 4).fill(0.5); for (const [c, v] of Object.entries(colors)) pal.set([...v.rgb.map(x => x / 255), v.alpha / 255], c * 4);
     this.paletteBuf = d.createBuffer({ size: pal.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }); d.queue.writeBuffer(this.paletteBuf, 0, pal);
-    this.group = d.createBindGroup({ layout: this.layout, entries: [{ binding: 0, resource: { buffer: this.viewBuf, size: 80 } }, { binding: 1, resource: { buffer: this.brickBuf } }, { binding: 2, resource: { buffer: this.paletteBuf } }] });
+    this.group = d.createBindGroup({ layout: this.layout, entries: [{ binding: 0, resource: { buffer: this.viewBuf, size: 96 } }, { binding: 1, resource: { buffer: this.brickBuf } }, { binding: 2, resource: { buffer: this.paletteBuf } }] });
   }
   target(canvas) {
     let t = this.targets.get(canvas);
@@ -79,7 +80,7 @@ export class Renderer {
     }
     return t;
   }
-  // bricks: [{ part, color, pose, fade, line: [r,g,b], width }]; cam: { R, s, x, y } in canvas pixels
+  // bricks: [{ part, color, pose, fade, line: [r,g,b], width }]; cam: { R, s, x, y, and with perspective cx, cy, z0, lens } in canvas pixels
   draw(canvas, bricks, cam, lineWidth = 1.5) {
     const d = this.device, t = this.target(canvas), data = new Float32Array(Math.max(bricks.length, 1) * FLOATS), n = Math.min(bricks.length, MAX);
     let lo = 1e9, hi = -1e9;
@@ -88,9 +89,10 @@ export class Renderer {
       lo = Math.min(lo, z - r); hi = Math.max(hi, z + r);
       data.set(b.pose, i * FLOATS); data.set([...c.rgb.map(x => x / 255), c.alpha / 255, ...(b.line ?? (dark ? [0.62, 0.64, 0.66] : [0.13, 0.13, 0.15])), b.width ?? 1, b.fade ?? 0, 0, 0, 0], i * FLOATS + 12);
     }
+    if (cam.lens) [lo, hi] = [lo, hi].map(z => cam.lens * (1 - cam.lens / (cam.lens + z - cam.z0)));
     d.queue.writeBuffer(this.brickBuf, 0, data);
     const R = cam.R, views = new Float32Array(Math.max(n, 1) * VIEW / 4);
-    for (let i = 0; i < Math.max(n, 1); i++) views.set([R[0], R[1], R[2], i, R[3], R[4], R[5], 0, R[6], R[7], R[8], 0, cam.s, cam.x, cam.y, lineWidth, t.w, t.h, (lo + hi) / 2, Math.max(hi - lo, 1) / 2 + 2], i * VIEW / 4);
+    for (let i = 0; i < Math.max(n, 1); i++) views.set([R[0], R[1], R[2], i, R[3], R[4], R[5], 0, R[6], R[7], R[8], 0, cam.s, cam.x, cam.y, lineWidth, t.w, t.h, (lo + hi) / 2, Math.max(hi - lo, 1) / 2 + 2, cam.cx ?? 0, cam.cy ?? 0, cam.z0 ?? 0, cam.lens ?? 0], i * VIEW / 4);
     d.queue.writeBuffer(this.viewBuf, 0, views);
     const enc = d.createCommandEncoder(), pass = enc.beginRenderPass({ colorAttachments: [{ view: t.color.createView(), resolveTarget: t.ctx.getCurrentTexture().createView(), clearValue: PAPER, loadOp: 'clear', storeOp: 'discard' }],
       depthStencilAttachment: { view: t.depth.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard' } });

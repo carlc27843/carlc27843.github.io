@@ -8,7 +8,7 @@ export function readParts(buf) {
   return { parts, body: buf.slice(4 + n), index: Object.fromEntries(parts.map((p, i) => [p.id, i])) };
 }
 export async function loadSet(dir) {
-  const get = async f => { const r = await fetch(`${dir}/${f}`); if (!r.ok) throw new Error(`${f}: ${r.status}`); return r; };
+  const get = async f => { const r = await fetch(`${dir}/${f}`, { cache: 'no-cache' }); if (!r.ok) throw new Error(`${f}: ${r.status}`); return r; };
   const [run, bin] = await Promise.all([get('run.json').then(r => r.json()), get('parts.bin.gz').then(r => r.arrayBuffer()).then(gunzip)]);
   return { run, ...readParts(bin) };
 }

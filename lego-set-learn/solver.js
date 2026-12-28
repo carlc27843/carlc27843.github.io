@@ -3,6 +3,8 @@
 const KIND = { stud: 0, hole: 1, axle: 2, hinge: 3, ball: 4, fixed: 5 };
 const SUB = { stud: 0, open: 1, hole: 2, tube: 3, post: 4, pin: 5, axle: 6, bar: 7, socket: 8, cross: 9, clip: 10 };
 
+export const LENS = 4300;      // distance of the booklets' camera; runs without z0 were fitted without perspective
+
 export class Solver {
   static async load(source) {
     const { instance } = await WebAssembly.instantiate(source, {});
@@ -28,7 +30,7 @@ export class Solver {
   setPicture(image, view) {
     const x = this.x, { width: w, height: h } = image; x.release(this.base);
     x.set_picture(this.put(image.data), w, h, x.alloc(w * h * 4 * 14));
-    this.floats().set(view.R, this.scratch >> 2); x.set_view(this.scratch, view.s, view.ox, view.oy); this.size = w * h;
+    this.floats().set(view.R, this.scratch >> 2); x.set_view(this.scratch, view.s, view.ox, view.oy, view.z0 ?? 0, view.z0 == null ? 0 : LENS); this.size = w * h;
   }
   floats() { return new Float32Array(this.x.memory.buffer); }
   // bricks: [{ part, color, pose }], part as an index into parts

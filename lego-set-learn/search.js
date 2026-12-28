@@ -55,7 +55,7 @@ export async function* solveAgain(S, run, fixes, { picture, stop, from, state } 
   const seen = new Set([...(state ? [...state.parts, ...(state.main ?? [])].map(x => x[0]) : []), ...run.steps.slice(0, p.from).flatMap(s => [...s.parts, ...(s.main ?? [])].map(x => x[0]))]);
   for await (const r of S.resolve({ ...run, inst: p.inst }, { from: p.from, fixed: p.fixed, picture, state })) {
     const s = run.steps[r.index], parts = list(r.parts), v = r.view, step = { ...s, parts, main: list(r.main), new: r.parts.map(x => x[0]).filter(i => !seen.has(i)), left: r.left == null ? null : Math.round(r.left * 1000) / 1000, alts: {}, moved: r.moved, fixed: r.parts.map(x => x[0]).filter(i => p.fixed.get(i)?.pose) };
-    delete step.conf; delete step.why; if (v) { step.view = { ...s.view, R: [...v.R], s: v.s, ox: v.ox, oy: v.oy }; step.px = r.px; }
+    delete step.conf; delete step.why; if (v) { step.view = { ...s.view, R: [...v.R], s: v.s, ox: v.ox, oy: v.oy, z0: v.z0 }; step.px = r.px; }
     step.new.forEach(i => seen.add(i)); yield { index: r.index, step, inst: p.inst, poses, ms: r.ms }; if (stop?.()) return;
   }
 }
@@ -107,7 +107,9 @@ export class Search {
     });
   }
   list(A) { const ids = new Int32Array(2 * A.length + 2), M = new Float64Array(12 * A.length + 12); A.forEach((b, i) => { ids[2 * i] = b.part; ids[2 * i + 1] = b.color; M.set(toCore(b.pose), 12 * i); }); return [A.length, ids, M]; }
-  viewRow(v, base) { return new Float64Array([v.pic, ...v.R, v.s, v.ox, v.oy, v.arrows ? 1 : 0, base, v.weight ?? 1]); }
+  viewRow(v, base) { return new Float64Array([v.pic, ...v.R, v.s, v.ox, v.oy, v.arrows ? 1 : 0, base, v.weight ?? 1, v.z0 ?? 0]); }
+  // How deep in the picture the middle of the build lies: scale and position hold there, nearer bricks are drawn slightly larger.
+  depth(R, poses) { return poses.reduce((n, p) => { const m = toCore(p); return n + (R[6] * m[9] + R[7] * m[10] + R[8] * m[11]) / poses.length; }, 0); }
   group(A) { const id = GROUP + this.groups++; this.call('group', id, ...this.list(A)); return id; }
   // The view of a step together with its picture; the last two pictures are kept.
   async see(run, s, picture) {
@@ -117,7 +119,7 @@ export class Search {
       const im = await picture(s); if (!im) return null;
       k = this.held.length < SLOTS ? this.held.length : this.held[0].used < this.held[1].used ? 0 : 1; this.call('image', k + 1, im.height, im.width, new Uint8Array(im.data.buffer, im.data.byteOffset, im.data.byteLength)); this.held[k] = { s, run, paper: this.call('paper', k + 1) };
     }
-    this.held[k].used = this.clock = (this.clock ?? 0) + 1; return { ...v, pic: k + 1, paper: this.held[k].paper };
+    this.held[k].used = this.clock = (this.clock ?? 0) + 1; return { ...v, z0: v.z0 ?? this.depth(v.R, run.steps[s].parts.map(([, p]) => run.poses[p])), pic: k + 1, paper: this.held[k].paper };
   }
   fitness(v, A) { return this.call('fitness', this.viewRow(v, 0), ...this.list(A)); }
   // Share of the picture that the bricks do not explain
@@ -129,11 +131,11 @@ export class Search {
   }
   // The recorded viewpoint, unless the corrected build clearly shows from another one.
   findView(v, A, search = true) {
-    const B = this.list(A), row = this.viewRow({ ...v, arrows: false }, 0), [f, r] = (() => { const x = this.x, p = x.malloc(row.byteLength); new Float64Array(x.memory.buffer).set(row, p >> 3); const f = this.call('refine', p, ...B, v.s * .985, v.s * 1.015), o = new Float64Array(x.memory.buffer).slice(p >> 3, (p >> 3) + 16); x.free(p); return [f, o]; })();
+    const B = this.list(A), row = this.viewRow({ ...v, arrows: false }, 0), [f, r] = (() => { const x = this.x, p = x.malloc(row.byteLength); new Float64Array(x.memory.buffer).set(row, p >> 3); const f = this.call('refine', p, ...B, v.s * .985, v.s * 1.015), o = new Float64Array(x.memory.buffer).slice(p >> 3, (p >> 3) + 17); x.free(p); return [f, o]; })();
     let best = { ...v, s: r[10], ox: r[11], oy: r[12], fit: f }; if (!search || f < .36 || A.length < 3) return best;
     const cubes = CUBE(), rot = [...cubes.map(c => mul3(camera(35, 35), c)), ...cubes.map(c => mul3(camera(-35, 35), c))];
-    const [n, o] = this.call('register', v.pic, ...B, 1, new Float64Array([v.s]), rot.length, new Float64Array(rot.flat()), 4, v.s * .985, v.s * 1.015, { out: Float64Array, n: 20 });
-    if (n && o[0] < f - .06) best = { ...v, R: rot[o[1]], s: o[2], ox: o[3], oy: o[4], fit: o[0], turned: true };
+    const [n, o] = this.call('register', v.pic, ...B, 1, new Float64Array([v.s]), rot.length, new Float64Array(rot.flat()), 4, v.s * .985, v.s * 1.015, { out: Float64Array, n: 24 });
+    if (n && o[0] < f - .06) best = { ...v, R: rot[o[1]], s: o[2], ox: o[3], oy: o[4], z0: o[5], fit: o[0], turned: true };
     return best;
   }
   // Adds units (one brick each, or a ready-made group) to a build. Returns the whole build in placing order.

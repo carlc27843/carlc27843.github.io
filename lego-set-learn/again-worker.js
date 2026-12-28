@@ -1,11 +1,11 @@
 // Solves later steps again away from the page, so that the app stays usable meanwhile.
 // In: { load: { run, parts, body } }, { solve: { job, fixes, from, state } }, { picture: { ask, image } }, { stop: true }
 // Out: { job, result }, { job, done }, { job, ask, step } (wants a picture), { error }
-import { Search, solveAgain } from './search.js?v=11';
+import { Search, solveAgain } from './search.js?v=12';
 let run, S, current = 0, asked = 0; const waiting = new Map();
 const drop = () => { for (const w of waiting.values()) w.fail(new Error('stopped')); waiting.clear(); };
 async function load(data) {
-  run = data.run; const r = await fetch(new URL('search.wasm?v=11', import.meta.url)); if (!r.ok) throw new Error(`search.wasm?v=11: ${r.status}`);
+  run = data.run; const r = await fetch(new URL('search.wasm?v=12', import.meta.url)); if (!r.ok) throw new Error(`search.wasm?v=12: ${r.status}`);
   const s = await Search.load(await r.arrayBuffer()); s.setParts(data.parts, data.body, run.colors); return s;
 }
 async function solve({ job, fixes, from, state }) {

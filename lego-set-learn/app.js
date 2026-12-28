@@ -1,8 +1,8 @@
-import { loadSet, mul, inverse, near } from './data.js?v=11';
-import { Renderer } from './render.js?v=11';
-import { Solver, LENS } from './solver.js?v=11';
-import { Again } from './again.js?v=11';
-import { Book, saved, save, sha256 } from './book.js?v=11';
+import { loadSet, mul, inverse, near } from './data.js?v=12';
+import { Renderer } from './render.js?v=12';
+import { Solver, LENS } from './solver.js?v=12';
+import { Again } from './again.js?v=12';
+import { Book, saved, save, sha256 } from './book.js?v=12';
 
 const $ = id => document.getElementById(id);
 function h(tag, props = {}, ...kids) {
@@ -20,6 +20,8 @@ let edits = null;            // { bricks: {inst: {...}}, added: [...], reads: {.
 // A step as shown: solved again after a correction, or as recorded. Entries that were solved again say which corrections are in them.
 const at = i => again?.step(i) ?? { s: S.run.steps[i], inst: S.run.inst, poses: S.run.poses };
 const step = () => at(k).s;
+// Booklets with several models count from 1001, 2001 and so on for the later ones.
+const named = no => no > 1000 ? `${no % 1000} of model ${Math.floor(no / 1000) + 1}` : `${no}`;
 const color = c => S.run.colors[c]?.name ?? `colour ${c}`;
 const title = part => S.parts[part].name;
 // Fixes made on earlier results of this set, as they were kept.
@@ -309,7 +311,7 @@ function panel() {
   if (mode === 'brick' && sel) {
     const b = find(sel); if (!b) { sel = null; mode = 'step'; return panel(); }
     const part = S.parts[b.part].id, l = level(b.conf), first = b.added ? null : at(addedAt(+sel)).s;
-    p.replaceChildren(h('div', { class: 'row' }, h('h2', {}, title(b.part), h('div', { class: 'small' }, `${color(b.color)}${first ? `, added in step ${first.no}` : ''}${unit(sel).length ? `, in a sub-build of ${unit(sel).length}` : ''}`)), btn('Done', () => { sel = null; mode = 'step'; panel(); redraw(); })),
+    p.replaceChildren(h('div', { class: 'row' }, h('h2', {}, title(b.part), h('div', { class: 'small' }, `${color(b.color)}${first ? `, added in step ${named(first.no)}` : ''}${unit(sel).length ? `, in a sub-build of ${unit(sel).length}` : ''}`)), btn('Done', () => { sel = null; mode = 'step'; panel(); redraw(); })),
       h('div', {}, b.fixed ? [h('b', { class: 'sure' }, b.added ? 'You added this brick' : 'You corrected this brick'), h('span', { class: 'small' }, ' Later steps keep it there.')] : [h('b', { class: l }, rating[l]), h('span', { class: 'small' }, first?.moved?.includes(+sel) ? ': it moved when I solved this step again.' : reason(+sel, S.run.steps[S.born[+sel]]))]),
       h('div', { class: 'row' }, btn(unit(sel).length ? 'Move sub-build' : 'Wrong spot', () => startSpot(sel, part, b.color, b.pose, 'spot'), b.fixed ? '' : 'main'), unit(sel).length ? btn('Move this brick', () => startSpot(sel, part, b.color, b.pose, 'spot', false)) : '', btn('Wrong piece', () => choose('Which piece is it?', v => startSpot(sel, v.part, v.color, b.pose, 'piece'))),
         btn('Shouldn’t be here', () => { if (b.added) edits.added = edits.added.filter(a => a.id !== sel); else edits.bricks[sel] = { step: k, removed: true }; delete edits.ok[k]; sel = null; mode = 'step'; keep(); panel(); redraw(); strip(); }), b.fixed && !b.added && btn('Undo my fix', () => { undoFix(sel); keep(); panel(); redraw(); strip(); })));
@@ -319,11 +321,16 @@ function panel() {
   p.replaceChildren(s.reads.length ? h('div', { class: 'pieces' }, s.reads.map((r, i) => { const e = edits.reads[k + ':' + i], v = S.run.inventory[e ?? r.inv], l = e != null ? 'sure' : readScore(r), slot = h('div', { class: 'none' }, book ? '' : 'booklet not open');
       if (book) book.crop(s.page, r.bbox, 3).then(c => slot.isConnected && slot.replaceWith(c)).catch(() => {});
       return pieceCard(v, () => { mark(r.bbox); choose(`I read this as ${r.qty}× ${v.name}. What is it?`, (x, j) => { if (j === r.inv) delete edits.reads[k + ':' + i]; else edits.reads[k + ':' + i] = j; delete edits.ok[k]; keep(); panel(); strip(); }, r.cands.map(c => c[1])); }, { qty: r.qty, left: slot, cls: l, tag: e != null ? 'Corrected' : word[l] }); })) : h('div', { class: 'row' }, 'I read no new pieces on this step.'),
-    stuck ? h('div', { class: 'small bad' }, `I found no spot for ${say(stuck, 'piece')}: ${s.skipped.map(x => x[0]).join(', ')}`) : '',
+    stuck ? h('div', { class: 'small bad' }, `I found no spot for ${say(stuck, 'piece')}: ${s.skipped.map(x => skipped(x)).join(', ')}`) : '',
     h('div', { class: 'row' }, h('button', { class: edits.ok[k] ? '' : 'main', 'aria-pressed': String(!!edits.ok[k]), onclick: () => { if (edits.ok[k]) delete edits.ok[k]; else edits.ok[k] = true; keep(); strip(); if (edits.ok[k] && k < S.run.steps.length - 1) goStep(k + 1); else panel(); } }, edits.ok[k] ? '✓ Marked right' : 'All right'),
       btn('Brick missing', () => choose('Which piece is missing?', v => startSpot('m' + Date.now().toString(36), v.part, v.color, null, 'missing'), [...new Set(s.reads.map((r, i) => edits.reads[k + ':' + i] ?? r.inv))])), btn(edits.notes[k] ? 'Edit note' : 'Note', note), next >= 0 && btn('Next doubt ›', () => goStep(next))),
     s.moved ? h('div', { class: 'small' }, solvedAgain()) : '',
     h('div', { class: 'small' }, 'Tap a brick or a piece to correct it. ', h('a', { href: '#', onclick: about }, 'About')));
+}
+// A piece without a spot: ("part", colour) as the solver writes it, a ready-made group (@...), or a LEGO element with its name.
+function skipped([id, text]) {
+  const m = /^\('([^']+)', (-?\d+)\)$/.exec(id); if (!m) return text ?? id; if (m[1][0] === '@') return 'a sub-build';
+  return S.run.inventory.find(v => v.part === m[1] && v.color === +m[2])?.name ?? S.parts[S.index[m[1]]]?.name ?? m[1];
 }
 function solvedAgain() {
   const e = at(k), pct = x => Math.round((1 - x) * 100) + '%', n = e.s.new.filter(i => e.s.moved.includes(i)).length;
@@ -332,7 +339,7 @@ function solvedAgain() {
 // The line above the panes that says how far solving again has come.
 function progress() {
   const b = $('again'), show = (text, ...buttons) => { b.hidden = false; b.replaceChildren(h('span', {}, text), ...buttons); }, n = again?.todo() ?? 0;
-  if (again?.running) show(`Solving step ${S.run.steps[Math.min(again.now, S.run.steps.length - 1)].no} again, ${n} to go`, btn('Stop', () => again.stop()));
+  if (again?.running) show(`Solving step ${named(S.run.steps[Math.min(again.now, S.run.steps.length - 1)].no)} again, ${n} to go`, btn('Stop', () => again.stop()));
   else if (again?.error) show(`Solving again stopped: ${again.error}`, btn('Try again', () => again.start()));
   else if (n && !book) show('Open the booklet and I can solve later steps again with your fixes.');
   else if (n) show(`${say(n, 'step')} not solved again yet`, btn('Solve again', () => again.start(), 'main'));
@@ -348,11 +355,11 @@ function reason(inst, first) {
 }
 function score() {
   const s = step(), c = stepScore(k), l = level(c), n = bricks().length, d = doubtful(k);
-  $('score').replaceChildren(h('span', { class: 'chip' }, `Step ${s.no}, ${say(n, 'brick')}`), c != null ? h('span', { class: 'chip ' + l }, `${rating[l]}${d ? `, ${say(d, 'doubtful brick')}` : ''}`) : '', showMain ? h('span', { class: 'chip' }, 'Main build, set aside') : s.kind === 'section' ? h('span', { class: 'chip' }, 'Separate section') : '');
+  $('score').replaceChildren(h('span', { class: 'chip' }, `Step ${named(s.no)}, ${say(n, 'brick')}`), c != null ? h('span', { class: 'chip ' + l }, `${rating[l]}${d ? `, ${say(d, 'doubtful brick')}` : ''}`) : '', showMain ? h('span', { class: 'chip' }, 'Main build, set aside') : s.kind === 'section' ? h('span', { class: 'chip' }, 'Separate section') : '');
   $('other').hidden = !s.main; $('other').textContent = showMain ? 'This section' : 'Main build'; $('home').disabled = !s.view; $('compare').hidden = !book || !s.view || showMain; $('only').textContent = `Old bricks: ${LOOKS[look]}`; $('only').hidden = showMain;
 }
 function strip() {
-  $('strip').replaceChildren(...S.run.steps.map((s, i) => { const c = stepScore(i), wait = again?.sum(i) && !again.valid(i), l = edits.ok[i] ? 'sure' : level(c); return h('span', { class: l + (i === k ? ' now' : '') + (wait ? ' wait' : ''), role: 'listitem', title: `Step ${s.no}`, style: `height:${c == null ? 30 : 30 + 65 * Math.max((c - 0.4) / 0.6, 0)}%` }); }));
+  $('strip').replaceChildren(...S.run.steps.map((s, i) => { const c = stepScore(i), wait = again?.sum(i) && !again.valid(i), l = edits.ok[i] ? 'sure' : level(c); return h('span', { class: l + (i === k ? ' now' : '') + (wait ? ' wait' : '') + (again?.model(i) !== again?.model(Math.max(i - 1, 0)) ? ' new' : ''), role: 'listitem', title: `Step ${named(s.no)}`, style: `height:${c == null ? 30 : 30 + 65 * Math.max((c - 0.4) / 0.6, 0)}%` }); }));
   $('prev').disabled = k === 0; $('next').disabled = k === S.run.steps.length - 1;
 }
 function choose(question, done, first = []) {
@@ -361,7 +368,7 @@ function choose(question, done, first = []) {
 }
 function note() {
   const d = $('dialog'), t = h('textarea', { placeholder: 'What should I know about this step?' }); t.value = edits.notes[k] ?? '';
-  d.replaceChildren(h('h2', {}, `Note on step ${step().no}`), t, h('div', { class: 'row' }, btn('Cancel', () => d.close()), btn('Everything is wrong from here', () => { t.value = ('Everything is wrong from here. ' + t.value).trim(); }), btn('Save', () => { const v = t.value.trim(); if (v) edits.notes[k] = v; else delete edits.notes[k]; keep(); d.close(); panel(); }, 'main'))); d.showModal();
+  d.replaceChildren(h('h2', {}, `Note on step ${named(step().no)}`), t, h('div', { class: 'row' }, btn('Cancel', () => d.close()), btn('Everything is wrong from here', () => { t.value = ('Everything is wrong from here. ' + t.value).trim(); }), btn('Save', () => { const v = t.value.trim(); if (v) edits.notes[k] = v; else delete edits.notes[k]; keep(); d.close(); panel(); }, 'main'))); d.showModal();
 }
 
 function about(e) {
@@ -387,13 +394,13 @@ function fixes() {
 const solverFixes = () => fixes().filter(x => x.id).map(x => ({ id: x.id, data: x.data }));
 function message() {
   const f = fixes(), ok = Object.keys(edits.ok).map(i => S.run.steps[i].no), json = { format: 'lego-set-learn fixes 1', set: S.run.set, solver: S.run.solver, recorded: S.run.recorded, right_steps: ok, fixes: f.map(x => x.data) };
-  return `Corrections for ${S.run.title} (${S.run.set})\n${f.filter(x => !x.kept).map(x => `- Step ${x.data.step}: ${x.text}`).join('\n') || '- No fixes'}${ok.length ? `\nSteps marked right: ${ok.join(', ')}` : ''}\n\n\`\`\`json\n${JSON.stringify(json)}\n\`\`\``;
+  return `Corrections for ${S.run.title} (${S.run.set})\n${f.filter(x => !x.kept).map(x => `- Step ${named(x.data.step)}: ${x.text}`).join('\n') || '- No fixes'}${ok.length ? `\nSteps marked right: ${ok.map(named).join(', ')}` : ''}\n\n\`\`\`json\n${JSON.stringify(json)}\n\`\`\``;
 }
 function send() {
   const d = $('dialog'), f = fixes(), ok = Object.keys(edits.ok).length, text = message(), done = h('span', { class: 'small' }), copy = async () => { try { await navigator.clipboard.writeText(text); done.textContent = 'Copied. Paste it into the project thread.'; } catch { const t = h('textarea'); t.value = text; d.append(t); t.select(); done.textContent = 'Copy the text below.'; } };
   d.replaceChildren(h('div', { class: 'row' }, h('h2', {}, `${say(total(), 'fix', 'fixes')} for ${S.run.title}`), btn('Close', () => d.close())),
     f.length || ok ? h('p', { class: 'small' }, `Send these to Claude in the LegoBits thread.${ok ? ` ${say(ok, 'step')} marked right will be included.` : ''}`) : h('p', {}, 'Nothing yet. Tap a brick or a piece that looks wrong.'),
-    h('ul', {}, f.filter(x => !x.kept).map(x => h('li', {}, h('span', {}, h('b', {}, `Step ${x.data.step} `), x.text), btn('See', () => { d.close(); goStep(x.i); }), btn('Undo', () => { x.undo(); keep(); send(); panel(); redraw(); strip(); })))),
+    h('ul', {}, f.filter(x => !x.kept).map(x => h('li', {}, h('span', {}, h('b', {}, `Step ${named(x.data.step)} `), x.text), btn('See', () => { d.close(); goStep(x.i); }), btn('Undo', () => { x.undo(); keep(); send(); panel(); redraw(); strip(); })))),
     f.length || ok ? h('div', { class: 'row' }, btn('Copy for Claude', copy, 'main'), navigator.share && btn('Share…', () => navigator.share({ text }).catch(() => {})), done) : '');
   const old = earlier(); if (old.length) d.append(h('p', { class: 'small' }, `This set has been solved again since you made some fixes. They do not fit the new result, but they are still here. `, btn('Copy the earlier fixes', async e => {
     const b = e.target, text = `Corrections for ${S.run.title} (${S.run.set}) on an earlier result\n\n\`\`\`json\n${JSON.stringify({ format: 'lego-set-learn edits 1', set: S.run.set, earlier: old })}\n\`\`\``;

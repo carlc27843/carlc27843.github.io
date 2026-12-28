@@ -28,9 +28,16 @@
   "booklet": "https://www.lego.com/cdn/product-assets/product.bi.core.pdf/6196153.pdf"
  },
  {
+  "set": "40353",
+  "title": "Reindeer, Elf & Elfie",
+  "steps": 43,
+  "sha256": "315dcb3a540f9cb3b79a8ad5c1e7ce78f227a8040490713c63233d844d99eff7",
+  "booklet": "https://www.lego.com/cdn/product-assets/product.bi.core.pdf/6282733.pdf"
+ },
+ {
   "set": "75878",
   "title": "Bugatti Chiron",
-  "steps": 50,
+  "steps": 62,
   "sha256": "5951e5f7260fdf6f5f0e8f23be20c5138ecc5ad676a8d77b0061cc29c1bf754f",
   "booklet": "https://www.lego.com/cdn/product-assets/product.bi.core.pdf/6194462.pdf"
  },

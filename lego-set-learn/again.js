@@ -1,8 +1,8 @@
 // Keeps the steps that were solved again after corrections, and knows which ones still need it.
 // The recorded run is never changed: corrections always refer to it, and a step solved again only replaces what is shown.
-import { plan } from './search.js?v=11';
-import { saved, save } from './book.js?v=11';
-const FORM = 4;      // raise when kept results no longer fit the code
+import { plan, another } from './search.js?v=12';
+import { saved, save } from './book.js?v=12';
+const FORM = 5;      // raise when kept results no longer fit the code
 
 export class Again {
   // picture(view) gives the step's picture, or throws; changed(index | null) is called after every step and change of state
@@ -17,7 +17,9 @@ export class Again {
     this.fixes = fixes.map(({ id, data }) => ({ id, data, json: JSON.stringify(data), from: plan(this.run, [data]).from })).filter(f => f.from < this.run.steps.length); this.sums = [];
     if (this.fixes.map(f => f.id + f.json).join('\n') === before) return false; this.report = null; this.error = null; return true;
   }
-  at(i) { return this.fixes.filter(f => f.from <= i); }
+  // The corrections that matter to a step: earlier ones of the same model. Some booklets hold more than one.
+  at(i) { return this.fixes.filter(f => f.from <= i && this.model(f.from) === this.model(i)); }
+  model(i) { if (!this.models) { let n = 0; this.models = this.run.steps.map((_, s) => another(this.run, s) ? ++n : n); } return this.models[i]; }
   sum(i) { return this.sums[i] ??= this.at(i).map(f => f.id + f.json).join('\n'); }
   valid(i) { return this.sum(i) === (this.steps[i]?.sum ?? ''); }
   // The step as solved again, unless it rests on a correction that has been taken back.
@@ -28,7 +30,7 @@ export class Again {
   start() {
     const from = this.first(); this.running = false; this.now = null; if (from < 0) { this.finish(); return; }
     if (!this.worker) {
-      this.worker = new Worker(new URL('./again-worker.js?v=11', import.meta.url), { type: 'module' }); this.worker.onmessage = e => this.hear(e.data);
+      this.worker = new Worker(new URL('./again-worker.js?v=12', import.meta.url), { type: 'module' }); this.worker.onmessage = e => this.hear(e.data);
       this.worker.onerror = e => { e.preventDefault?.(); this.fail(e.message || 'this browser could not start it'); };
       const { run, parts, body } = this.set; this.worker.postMessage({ load: { run, parts, body } });
     }

@@ -56,3 +56,4 @@ dialog ul { padding: 0; margin: 8px 0; list-style: none; } dialog li { display: 
 #panel .tip { font-weight: 600; color: var(--act); font-size: 14px; }
 #again { display: flex; align-items: center; gap: 8px; padding: 0 10px 6px; font-size: 14px; } #again span { flex: 1; } #again button { min-height: 36px; padding: 3px 12px; }
 #strip .wait { background-image: repeating-linear-gradient(135deg, transparent 0 3px, rgb(255 255 255 / .75) 3px 6px); }
+#strip .new { margin-left: 8px; }

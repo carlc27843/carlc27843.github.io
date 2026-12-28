@@ -25,6 +25,10 @@ const inverse = m => { const o = [m[0], m[4], m[8], 0, m[1], m[5], m[9], 0, m[2]
 export const same = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < (i % 4 === 3 ? .5 : .02));
 const ID = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
 
+// Does this step begin another model of the same booklet? None of the bricks so far are in it, and none are set aside.
+export function another(run, s) {
+  if (!s || run.steps[s].main || run.steps[s - 1].main) return false; const b = new Set(run.steps[s - 1].parts.map(p => p[0])); return b.size > 0 && run.steps[s].parts.length > 0 && !run.steps[s].parts.some(p => b.has(p[0]));
+}
 // Carl's corrections (see FORMAT.md) as what resolve() needs. Missing bricks get numbers after the run's own.
 export function plan(run, fixes) {
   const inst = run.inst.map(x => [...x]), fixed = new Map(); let from = run.steps.length;
@@ -169,6 +173,7 @@ export class Search {
     if (state) { cur = new Map(state.parts); main = state.main ? new Map(state.main) : null; }
     for (const m of [cur, main]) if (m) for (const i of [...m.keys()]) { const f = F.get(i); if (f?.pose === null) m.delete(i); else if (f?.pose && f.at === undefined) m.set(i, f.pose); }
     for (let s = from; s < run.steps.length; s++) {
+      if (another(run, s)) { cur = new Map(); main = null; prev = { parts: [], main: null }; }
       const step = run.steps[s], t0 = now(), was = rec(prev.parts), wasMain = rec(prev.main), want = rec(step.parts), base = new Map(), units = [], moved = []; let byHand = [];
       // which build does this step go on with?
       const attach = !!main && !step.main, held = i => { const f = F.get(i); return f?.pose && (f.at ?? 0) <= s ? f.pose : null; }, start = !main && !!step.main && ![...want.keys()].some(i => was.has(i));

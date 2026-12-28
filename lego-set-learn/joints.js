@@ -1,5 +1,5 @@
 // How bricks hold on to each other, for turning one on the joint that it hangs from: clips, bars, pins, hinges, balls and single studs.
-import { mul } from './data.js?v=14';
+import { mul } from './data.js?v=15';
 const STUD = new Set(['open|hole', 'open|post', 'open|tube', 'stud|hole', 'stud|tube']), AXLE = new Set(['axle|cross', 'axle|socket', 'bar|clip', 'bar|cross', 'pin|socket']);
 // Connection points as in parts.bin: [kind, sub, side, half length, x, y, z, axis x, y, z]
 const into = (p, q) => {

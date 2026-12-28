@@ -1,9 +1,9 @@
-import { loadSet, mul, inverse, near } from './data.js?v=14';
-import { Renderer } from './render.js?v=14';
-import { Solver, LENS } from './solver.js?v=14';
-import { Again } from './again.js?v=14';
-import { Joints, axes, swing } from './joints.js?v=14';
-import { Book, saved, save, sha256 } from './book.js?v=14';
+import { loadSet, mul, inverse, near } from './data.js?v=15';
+import { Renderer } from './render.js?v=15';
+import { Solver, LENS } from './solver.js?v=15';
+import { Again } from './again.js?v=15';
+import { Joints, axes, swing } from './joints.js?v=15';
+import { Book, saved, save, sha256 } from './book.js?v=15';
 
 const $ = id => document.getElementById(id);
 function h(tag, props = {}, ...kids) {
@@ -349,17 +349,22 @@ function panel() {
         btn('Shouldn’t be here', () => { if (b.added) edits.added = edits.added.filter(a => a.id !== sel); else edits.bricks[sel] = { step: k, removed: true }; delete edits.ok[k]; sel = null; mode = 'step'; keep(); panel(); redraw(); strip(); }), b.fixed && !b.added && btn('Undo my fix', () => { undoFix(sel); keep(); panel(); redraw(); strip(); })));
     return;
   }
-  const next = S.run.steps.findIndex((_, i) => i > k && !edits.ok[i] && doubtful(i)), stuck = s.skipped.length;
+  const next = S.run.steps.findIndex((_, i) => i > k && !edits.ok[i] && doubtful(i)), none = s.skipped.filter(absent), stuck = none.length;
   p.replaceChildren(s.reads.length ? h('div', { class: 'pieces' }, s.reads.map((r, i) => { const e = edits.reads[k + ':' + i], v = S.run.inventory[e ?? r.inv], l = e != null ? 'sure' : readScore(r), slot = h('div', { class: 'none' }, book ? '' : 'booklet not open');
       if (book) book.crop(s.page, r.bbox, 3).then(c => slot.isConnected && slot.replaceWith(c)).catch(() => {});
       return pieceCard(v, () => { mark(r.bbox); choose(`I read this as ${r.qty}× ${v.name}. What is it?`, (x, j) => { if (j === r.inv) delete edits.reads[k + ':' + i]; else edits.reads[k + ':' + i] = j; delete edits.ok[k]; keep(); panel(); strip(); }, r.cands.map(c => c[1])); }, { qty: r.qty, left: slot, cls: l, tag: e != null ? 'Corrected' : word[l] }); })) : h('div', { class: 'row' }, 'I read no new pieces on this step.'),
-    stuck ? h('div', { class: 'small bad' }, `I found no spot for ${say(stuck, 'piece')}: ${tally(s.skipped.map(x => skipped(x))).join(', ')}`) : '',
+    stuck ? h('div', { class: 'small bad' }, `I found no spot for ${say(stuck, 'piece')}: ${tally(none.map(x => skipped(x))).join(', ')}`) : '',
     h('div', { class: 'row' }, h('button', { class: edits.ok[k] ? '' : 'main', 'aria-pressed': String(!!edits.ok[k]), onclick: () => { if (edits.ok[k]) delete edits.ok[k]; else edits.ok[k] = true; keep(); strip(); if (edits.ok[k] && k < S.run.steps.length - 1) goStep(k + 1); else panel(); } }, edits.ok[k] ? '✓ Marked right' : 'All right'),
       btn('Brick missing', () => choose('Which piece is missing?', v => startSpot('m' + Date.now().toString(36), v.part, v.color, null, 'missing'), [...new Set(s.reads.map((r, i) => edits.reads[k + ':' + i] ?? r.inv))])), btn(edits.notes[k] ? 'Edit note' : 'Note', note), next >= 0 && btn('Next doubt ›', () => goStep(next))),
     s.moved ? h('div', { class: 'small' }, solvedAgain()) : '',
     h('div', { class: 'small' }, 'Tap a brick or a piece to correct it. ', h('a', { href: '#', onclick: about }, 'About')));
 }
 const tally = l => [...new Set(l)].map(x => { const n = l.filter(y => y === x).length; return n > 1 ? `${n}× ${x}` : x; });
+// Not every piece on the solver's list of leftovers is absent: if as many as the set has are in the build, it did get its spot.
+function absent([id]) {
+  const m = /^\('([^@'][^']*)', (-?\d+)\)$/.exec(id), v = m && S.run.inventory.find(v => v.part === m[1] && v.color === +m[2]); if (!v) return true;
+  return bricks().filter(b => S.parts[b.part].id === v.part && b.color === v.color).length < v.qty;
+}
 // A piece without a spot: ("part", colour) as the solver writes it, a ready-made group (@...), or a LEGO element with its name.
 function skipped([id, text]) {
   const m = /^\('([^']+)', (-?\d+)\)$/.exec(id); if (!m) return text ?? id; if (m[1][0] === '@') return 'a sub-build';

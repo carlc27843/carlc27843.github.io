@@ -49,6 +49,13 @@
   "booklet": "https://www.lego.com/cdn/product-assets/product.bi.core.pdf/6351694.pdf"
  },
  {
+  "set": "40457",
+  "title": "Minnie Mouse",
+  "steps": 41,
+  "sha256": "207c9f677da84f92e2aa749ae24bd26ceb0bb6fb50967c0fcfb778db66ce1d67",
+  "booklet": "https://www.lego.com/cdn/product-assets/product.bi.core.pdf/6355622.pdf"
+ },
+ {
   "set": "75878",
   "title": "Bugatti Chiron",
   "steps": 62,
@@ -67,7 +74,6 @@
   "title": "McLaren Senna",
   "steps": 86,
   "sha256": "83986c28f355dba84f782970d8d635a8a61af3bd5d1d716bef4e814ba687ebd5",
-  "booklet": "https://www.lego.com/cdn/product-assets/product.bi.core.pdf/6267103.pdf",
-  "unfinished": true
+  "booklet": "https://www.lego.com/cdn/product-assets/product.bi.core.pdf/6267103.pdf"
  }
 ]

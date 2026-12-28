@@ -1,9 +1,9 @@
-import { loadSet, mul, inverse, near } from './data.js?v=16';
-import { Renderer } from './render.js?v=16';
-import { Solver, LENS } from './solver.js?v=16';
-import { Again } from './again.js?v=16';
-import { Joints, axes, swing } from './joints.js?v=16';
-import { Book, saved, save, sha256 } from './book.js?v=16';
+import { loadSet, mul, inverse, near } from './data.js?v=17';
+import { Renderer } from './render.js?v=17';
+import { Solver, LENS } from './solver.js?v=17';
+import { Again } from './again.js?v=17';
+import { Joints, axes, swing, pullApart } from './joints.js?v=17';
+import { Book, saved, save, sha256 } from './book.js?v=17';
 
 const $ = id => document.getElementById(id);
 function h(tag, props = {}, ...kids) {
@@ -72,18 +72,41 @@ const LOOKS = ['faded', 'see-through', 'hidden', 'solid'];
 // The bricks a step is about: its new ones, or the section that it attaches.
 function current() {
   const s = step(), p = k ? at(k - 1).s : null, joins = p?.main && !s.main ? new Set(p.parts.map(x => String(x[0]))) : null, f = b => b.fresh || b.moving || b.key === sel || !!joins?.has(b.key);
-  return f;
+  f.section = joins; return f;
 }
 const through = () => !showMain && (look === 1 || look === 2) && bricks().some(current());
 function shown() {
-  const list = placed(); return look === 2 && through() ? list.filter(current()) : list;
+  let list = placed(); if (!spot && away.size) list = list.filter(b => !away.has(b.key)); if (!spot && apart.t > 0) list = pulled(list, apart.t); return look === 2 && through() ? list.filter(current()) : list;
 }
+// ---- Pulled apart: this step's pieces slide out along the way they attach. Only what is drawn changes, never a position or a fix. ----
+const apart = { on: false, t: 0, id: '', by: new Map() }, away = new Set();      // away: bricks hidden to see what is behind them
+function pulled(list, t = 1) {
+  const all = bricks(), id = k + '|' + showMain + '|' + all.map(b => b.key + ':' + [0, 1, 4, 3, 7, 11].map(i => b.pose[i].toFixed(1))).join();
+  if (id !== apart.id) { const now = current(); apart.id = id; apart.by = pullApart(S.parts, all, b => b.fresh || now.section?.has(b.key), b => b.fresh ? b.key : 'section', cam?.down ?? [0, 1, 0]); }
+  return list.map(b => { const d = apart.by.get(b.key)?.by; return d ? { ...b, pose: b.pose.map((v, i) => i % 4 === 3 ? v + d[(i - 3) / 4] * t : v) } : b; });
+}
+function setApart(on) {
+  apart.on = on; const from = apart.t, t0 = performance.now(), old = cam; home(); const goal = cam; score();
+  const move = () => { if (apart.on !== on || cam !== goal) return; const t = Math.min((performance.now() - t0) / 350, 1), e = t * t * (3 - 2 * t); apart.t = from + ((on ? 1 : 0) - from) * e; redraw(); if (t < 1) requestAnimationFrame(move); }; requestAnimationFrame(move);
+}
+// What the pulled-apart view is about: the selected brick with what it attaches to, or everything that is drawn.
+function subject() {
+  const l = pulled(bricks()), mine = apart.by.get(sel)?.group; return mine ? l.filter(b => apart.by.get(b.key)?.group === mine) : look === 2 && through() ? l.filter(current()) : l;
+}
+// Makes room for pieces that were pulled out of the picture. With a brick selected, what it is attached to fills the view.
+function frame() {
+  const w = canvas.clientWidth, ht = canvas.clientHeight, C = camEye(), box = [52, 40, w - 52, ht - 50]; let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  for (const b of subject()) for (let c = 0; c < 8; c++) { const p = [0, 1, 2].map(j => S.parts[b.part].box[c >> j & 1][j]), m = b.pose, e = see(C, [0, 1, 2].map(r => m[4 * r] * p[0] + m[4 * r + 1] * p[1] + m[4 * r + 2] * p[2] + m[4 * r + 3])), x = e[0] * cam.s + cam.x, y = e[1] * cam.s + cam.y; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  if (x1 < x0) return; const f = Math.min((box[2] - box[0]) / (x1 - x0), (box[3] - box[1]) / (y1 - y0), 5 / cam.s), x = (x0 + x1) / 2, y = (y0 + y1) / 2; zoom(cam, x, y, f, 0.05, 40); pan((box[0] + box[2]) / 2 - x, (box[1] + box[3]) / 2 - y);
+}
+const showAll = () => { away.clear(); score(); redraw(); };
 function placed() {
   return spot?.pose ? [...bricks().filter(b => !held(b.key)), ...pieces(spot.pose).map(b => ({ ...b, fresh: true, moving: true }))] : bricks();
 }
 function style(b, now) {
-  if (b.key === sel || b.moving || sel && !spot && unit(sel).includes(b.key)) return { line: [0.03, 0.4, 0.95], width: 2.6 };
+  if (b.key === sel || b.moving || sel && !spot && !apart.on && unit(sel).includes(b.key)) return { line: [0.03, 0.4, 0.95], width: apart.on && !spot ? 1.3 : 2.6 };
   const old = look !== 3 && !now && !showMain, l = b.fresh && !b.fixed ? level(b.conf) : 'sure';
+  if ((apart.on || away.size) && !spot && now) return {};      // plain lines: this view is for looking at the shapes
   if (l === 'bad') return { line: [0.85, 0.12, 0.08], width: 2.2 };
   if (l === 'check') return { line: [0.9, 0.5, 0], width: 1.9 };
   return { fade: old ? look === 1 ? 0.75 : 0.62 : 0 };
@@ -98,7 +121,7 @@ function home() {
     if (x1 < x0) { x0 = y0 = -40; x1 = y1 = 40; }
     const s = Math.min((w - 16) / (x1 - x0), (ht - top - foot) / (y1 - y0), 5); cam = { R: [...R], s, x: w / 2 - s * (x0 + x1) / 2, y: top + (ht - top - foot) / 2 - s * (y0 + y1) / 2, cx: w / 2, cy: ht / 2, z0: 0, lens: 0 };
   }
-  cam.down = downAxis(cam.R); turning++; atHome = true; compass();
+  cam.down = downAxis(cam.R); turning++; atHome = true; if (apart.on && !spot) { frame(); atHome = false; } compass();
 }
 const eye = (R, p) => [0, 1, 2].map(r => R[3 * r] * p[0] + R[3 * r + 1] * p[1] + R[3 * r + 2] * p[2]);
 // A view as the taps need it: rotation, camera, and the middle of the picture in LDraw units. see() gives where a point appears, and its depth.
@@ -118,7 +141,7 @@ function lookAt(yaw, pitch, c) {      // turned by yaw from now, at this tilt, w
 }
 const pan = (x, y) => { cam.x += x; cam.y += y; cam.cx += x; cam.cy += y; };
 // What the view turns about: the brick being looked at, or the middle of the build.
-const pivot = () => { if (spot?.pose) return centre(spot.pose); const b = sel && find(sel); return b ? centre(b.pose, S.parts[b.part].box) : middle(); };
+const pivot = () => { if (spot?.pose) return centre(spot.pose); if (apart.on && !spot) { const l = subject().map(b => centre(b.pose, S.parts[b.part].box)); if (l.length) return [0, 1, 2].map(i => l.reduce((n, p) => n + p[i], 0) / l.length); } const b = sel && find(sel); return b ? centre(b.pose, S.parts[b.part].box) : middle(); };
 let turning = 0;
 function orbit(dx, dy) { turning++; lookAt(dx * 0.009, Math.max(-Math.PI / 2, Math.min(Math.PI / 2, tilt() + dy * 0.009)), pivot()); }
 // A quarter turn, the way a swipe in that direction goes. Straight above and straight below are the ends of the tilt.
@@ -355,7 +378,7 @@ function panel() {
   if (mode === 'brick' && sel) {
     const b = find(sel); if (!b) { sel = null; mode = 'step'; return panel(); }
     const part = S.parts[b.part].id, l = level(b.conf), first = b.added ? null : at(addedAt(+sel)).s;
-    p.replaceChildren(h('div', { class: 'row' }, h('h2', {}, title(b.part), h('div', { class: 'small' }, `${color(b.color)}${first ? `, added in step ${named(first.no)}` : ''}${unit(sel).length ? `, in a sub-build of ${unit(sel).length}` : ''}`)), btn('Done', () => { sel = null; mode = 'step'; panel(); redraw(); })),
+    p.replaceChildren(h('div', { class: 'row' }, h('h2', {}, title(b.part), h('div', { class: 'small' }, `${color(b.color)}${first ? `, added in step ${named(first.no)}` : ''}${unit(sel).length ? `, in a sub-build of ${unit(sel).length}` : ''}`)), btn('Hide', () => { away.add(sel); sel = null; mode = 'step'; panel(); redraw(); }), btn('Done', () => { sel = null; mode = 'step'; panel(); redraw(); })),
       h('div', {}, b.fixed ? [h('b', { class: 'sure' }, b.added ? 'You added this brick' : 'You corrected this brick'), h('span', { class: 'small' }, ' Later steps keep it there.')] : [h('b', { class: l }, rating[l]), h('span', { class: 'small' }, first?.moved?.includes(+sel) ? ': it moved when I solved this step again.' : reason(+sel, S.run.steps[S.born[+sel]]))]),
       h('div', { class: 'row' }, btn(unit(sel).length ? 'Move sub-build' : 'Wrong spot', () => startSpot(sel, part, b.color, b.pose, 'spot'), b.fixed ? '' : 'main'), unit(sel).length ? btn('Move this brick', () => startSpot(sel, part, b.color, b.pose, 'spot', false)) : '', btn('Wrong piece', () => choose('Which piece is it?', v => startSpot(sel, v.part, v.color, b.pose, 'piece'))),
         btn('Shouldn’t be here', () => { if (b.added) edits.added = edits.added.filter(a => a.id !== sel); else edits.bricks[sel] = { step: k, removed: true }; delete edits.ok[k]; sel = null; mode = 'step'; keep(); panel(); redraw(); strip(); }), b.fixed && !b.added && btn('Undo my fix', () => { undoFix(sel); keep(); panel(); redraw(); strip(); })));
@@ -405,8 +428,8 @@ function reason(inst, first) {
 }
 function score() {
   const s = step(), c = stepScore(k), l = level(c), n = bricks().length, d = doubtful(k);
-  $('score').replaceChildren(h('span', { class: 'chip' }, `Step ${named(s.no)}, ${say(n, 'brick')}`), c != null ? h('span', { class: 'chip ' + l }, `${rating[l]}${d ? `, ${say(d, 'doubtful brick')}` : ''}`) : '', showMain ? h('span', { class: 'chip' }, 'Main build, set aside') : s.kind === 'section' ? h('span', { class: 'chip' }, 'Separate section') : '');
-  $('other').hidden = !s.main; $('other').textContent = showMain ? 'This section' : 'Main build'; $('home').disabled = !s.view; $('compare').hidden = !book || !s.view || showMain; $('only').textContent = `Old bricks: ${LOOKS[look]}`; $('only').hidden = showMain;
+  $('score').replaceChildren(h('span', { class: 'chip' }, `Step ${named(s.no)}, ${say(n, 'brick')}`), c != null && !apart.on ? h('span', { class: 'chip ' + l }, `${rating[l]}${d ? `, ${say(d, 'doubtful brick')}` : ''}`) : '', showMain ? h('span', { class: 'chip' }, 'Main build, set aside') : s.kind === 'section' ? h('span', { class: 'chip' }, 'Separate section') : '');
+  $('other').hidden = !s.main; $('other').textContent = showMain ? 'This section' : 'Main build'; $('home').disabled = !s.view; $('compare').hidden = !book || !s.view || showMain || apart.on; $('apart').hidden = showMain || mode === 'spot' || !bricks().some(current()); $('apart').setAttribute('aria-pressed', String(apart.on)); $('apart').textContent = apart.on ? 'Put together' : 'Pull apart'; $('away').hidden = !away.size; $('away').textContent = `Show ${say(away.size, 'hidden brick')}`; $('only').textContent = `Old bricks: ${LOOKS[look]}`; $('only').hidden = showMain;
 }
 function strip() {
   $('strip').replaceChildren(...S.run.steps.map((s, i) => { const c = stepScore(i), wait = again?.sum(i) && !again.valid(i), l = edits.ok[i] ? 'sure' : level(c); return h('span', { class: l + (i === k ? ' now' : '') + (wait ? ' wait' : '') + (again?.model(i) !== again?.model(Math.max(i - 1, 0)) ? ' new' : ''), role: 'listitem', title: `Step ${named(s.no)}`, style: `height:${c == null ? 30 : 30 + 65 * Math.max((c - 0.4) / 0.6, 0)}%` }); }));
@@ -459,7 +482,7 @@ function send() {
 }
 
 // ---- Moving about ----
-function goStep(i) { if (i < 0 || i >= S.run.steps.length) return; k = i; job++; sel = null; spot = null; mode = 'step'; showMain = false; atHome = true; home(); strip(); panel(); redraw(); showPage().catch(console.error); try { localStorage.setItem('step-' + S.run.set, k); } catch {} }
+function goStep(i) { if (i < 0 || i >= S.run.steps.length) return; if (i !== k) away.clear(); k = i; job++; sel = null; spot = null; mode = 'step'; showMain = false; atHome = true; home(); strip(); panel(); redraw(); showPage().catch(console.error); try { localStorage.setItem('step-' + S.run.set, k); } catch {} }
 async function openSet(id) {
   const data = await loadSet('sets/' + id); if (again) { again.close(); again.changed = () => {}; again = null; } S = data; S.first = {}; S.born = {}; S.run.steps.forEach((s, i) => s.new.forEach(n => S.born[n] ??= i)); for (const s of S.run.steps) for (const [i, c] of Object.entries(s.conf ?? {})) S.first[i] ??= c;
   edits = blank(); try { edits = { ...edits, ...JSON.parse(localStorage.getItem(drawer()) ?? '{}') }; k = Math.min(+(localStorage.getItem('step-' + id) ?? 0) || 0, S.run.steps.length - 1); localStorage.setItem('set', id); } catch { k = 0; }
@@ -483,7 +506,8 @@ $('file').onchange = e => { chooseFile(e.target.files[0]); e.target.value = ''; 
 $('sets').onchange = e => openSet(e.target.value).catch(fail);
 $('prev').onclick = () => goStep(k - 1); $('next').onclick = () => goStep(k + 1); $('review').onclick = send;
 for (const [id, x, y] of [['turnLeft', -1, 0], ['turnRight', 1, 0], ['tiltUp', 0, -1], ['tiltDown', 0, 1]]) $(id).onclick = () => quarter(x, y);
-$('home').onclick = () => { home(); redraw(); }; $('only').onclick = () => { look = (look + 1) % LOOKS.length; score(); redraw(); }; $('other').onclick = () => { showMain = !showMain; sel = null; mode = 'step'; home(); panel(); redraw(); };
+$('apart').onclick = () => setApart(!apart.on); $('away').onclick = showAll;
+$('home').onclick = () => { home(); redraw(); }; $('only').onclick = () => { look = (look + 1) % LOOKS.length; if (apart.on && !spot && look !== 1) home(); score(); redraw(); }; $('other').onclick = () => { showMain = !showMain; sel = null; mode = 'step'; home(); panel(); redraw(); };
 { const s = $('strip'), at = e => { const r = s.getBoundingClientRect(), i = Math.floor((e.clientX - r.left) / r.width * S.run.steps.length); if (i !== k) goStep(Math.min(Math.max(i, 0), S.run.steps.length - 1)); }; let on = false; s.onpointerdown = e => { on = true; s.setPointerCapture(e.pointerId); at(e); }; s.onpointermove = e => on && at(e); s.onpointerup = s.onpointercancel = () => on = false; }
 { const c = $('compare'), pic = $('picture'); let holding = false;
   const start = async e => { e.preventDefault(); if (holding || !book) return; holding = true; c.setPointerCapture?.(e.pointerId); if (!atHome) home(); paint(); const v = step().view, [x, y, w, ht] = cam.box, d = Math.min(devicePixelRatio || 1, 3), p = await book.crop(v.page, v.bbox, w * d / (v.bbox[2] - v.bbox[0])); if (!holding) return; pic.width = p.width; pic.height = p.height; pic.getContext('2d').drawImage(p, 0, 0); Object.assign(pic.style, { left: x + 'px', top: y + 'px', width: w + 'px', height: ht + 'px' }); pic.hidden = false; };

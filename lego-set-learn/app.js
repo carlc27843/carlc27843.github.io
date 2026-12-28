@@ -1,8 +1,8 @@
-import { loadSet, mul, inverse, near } from './data.js?v=9';
-import { Renderer } from './render.js?v=9';
-import { Solver, LENS } from './solver.js?v=9';
-import { Again } from './again.js?v=9';
-import { Book, saved, save, sha256 } from './book.js?v=9';
+import { loadSet, mul, inverse, near } from './data.js?v=10';
+import { Renderer } from './render.js?v=10';
+import { Solver, LENS } from './solver.js?v=10';
+import { Again } from './again.js?v=10';
+import { Book, saved, save, sha256 } from './book.js?v=10';
 
 const $ = id => document.getElementById(id);
 function h(tag, props = {}, ...kids) {
@@ -208,7 +208,7 @@ async function startSpot(key, part, col, pose, why, whole = why === 'spot') {
   try {
     if (await ready()) {
       if (mine !== job) return;
-      for (const b of [{ part: S.index[part], color: col, rel: null }, ...spot.mates]) { core.setModel(others()); for (const r of core.rank(b.part, b.color, -1, 8)) { const q = b.rel ? mul(r.pose, inverse(b.rel)) : r.pose; if (!list.some(o => same(o.pose, q)) && !(spot.mates.length && clash(q))) list.push({ pose: q, fit: 0 }); } }
+      for (const b of [{ part: S.index[part], color: col, rel: null }, ...spot.mates]) { core.setModel(others()); for (const r of core.rank(b.part, b.color, -1, 8)) for (const q of ways(r.pose, b)) { if (!list.some(o => same(o.pose, q)) && !(spot.mates.length && clash(q))) list.push({ pose: q, fit: 0 }); } }
       if (pose) spot.fit0 = fitOf(pose); for (const r of list) r.fit = fitOf(r.pose); spot.checked = true; list.sort((a, b) => b.fit - a.fit); list = list.slice(0, 8);
     }
   } catch (e) { console.error(e); }
@@ -229,10 +229,16 @@ function nudge(dir) {
 }
 // ---- Tap or drag to place: jump to the connecting pose nearest a point of a view ----
 const centre = (m, [a, b] = spot.box) => { const c = [0, 1, 2].map(i => (a[i] + b[i]) / 2); return [0, 1, 2].map(r => m[4 * r] * c[0] + m[4 * r + 1] * c[1] + m[4 * r + 2] * c[2] + m[4 * r + 3]); };
+// Poses of the tapped brick when brick b of the group (one of the mates, or the tapped one itself) sits at a pose. The core lists only one way round for a
+// part that looks the same after a turn, but the rest of the sub-build turns with it, so every way counts.
+function ways(pose, b) {
+  if (!spot.mates.length) return [pose]; const back = b.rel && inverse(b.rel);
+  return S.parts[b.part].sym.map(y => mul(pose, y)).map(q => back ? mul(q, back) : q);
+}
 function openPlaces() {       // all connecting poses for the brick being moved, worked out once
   if (spot.places) return spot.places; if (!core) return [];
   core.setModel(others()); const found = new Map();
-  for (const m of [{ part: S.index[spot.part] }, ...spot.mates]) { const back = m.rel && inverse(m.rel); for (const q of core.places(m.part)) { const pose = back ? mul(q.pose, back) : q.pose, id = pose.map(x => Math.round(x * 10)).join(), old = found.get(id); if (!old || old.links < q.links) found.set(id, { pose, links: q.links, c: centre(pose) }); } }
+  for (const m of [{ part: S.index[spot.part] }, ...spot.mates]) for (const q of core.places(m.part)) for (const pose of ways(q.pose, m)) { const id = pose.map(x => Math.round(x * 10)).join(), old = found.get(id); if (!old || old.links < q.links) found.set(id, { pose, links: q.links, c: centre(pose) }); }
   return spot.places = [...found.values()];
 }
 const turned = (a, b) => [0, 1, 2, 4, 5, 6, 8, 9, 10].some(i => Math.abs(a[i] - b[i]) > 0.05);
@@ -259,10 +265,13 @@ function dropAt(u, v, C, dragging = false, trust = 150) {
   spot.list = near_.map(x => ({ pose: x.q.pose, fit: x.fit })); spot.tapped = true; go(0);
 }
 function turnSpot() {         // next way round that still connects at about the same place, or a plain quarter turn
-  const c = centre(spot.pose), key = m => [0, 1, 2, 4, 5, 6, 8, 9, 10].map(i => Math.round(m[i])).join(), u = upAxis(cam.R), by = new Map(); core?.setModel(others());
-  for (const q of openPlaces()) { const d = Math.hypot(...q.c.map((x, i) => x - c[i])), k_ = key(q.pose); if (d < 32 && (!by.has(k_) || by.get(k_).d > d) && !clash(q.pose)) by.set(k_, { d, pose: q.pose, flat: Math.abs(q.pose[4 * u + u]) > 0.9 }); }
-  const L = [...by].sort((a, b) => b[1].flat - a[1].flat || (a[0] < b[0] ? -1 : 1)), i = L.findIndex(x => x[0] === key(spot.pose)); if (!L.length || L.length === 1 && i === 0) return nudge('turn');
-  spot.pose = [...L[(i + 1) % L.length][1].pose]; spot.at = -1; if (spot.checked) spot.fit = fitOf(spot.pose); panel(); redraw();
+  // Turn on the spot where the turning began: a brick, or any part of a sub-build, stays as close as possible to where it was.
+  const start = spot.turning && near(spot.turning.last, spot.pose, 0.01) ? spot.turning.start : spot.pose, mid = b => centre(b.pose, S.parts[b.part].box), was = pieces(start).map(mid), all = centre(start), gap = (a, b) => Math.hypot(...a.map((x, i) => x - b[i]));
+  const key = m => [0, 1, 2, 4, 5, 6, 8, 9, 10].map(i => Math.round(m[i])).join(), u = upAxis(cam.R), by = new Map(); core?.setModel(others());
+  for (const q of openPlaces()) { if (gap(q.c, all) > 48) continue; const d = Math.min(...pieces(q.pose).map((b, i) => gap(mid(b), was[i]))) + 0.2 * gap(q.c, all), k_ = key(q.pose); if (d < 32 && (!by.has(k_) || by.get(k_).d > d) && !clash(q.pose)) by.set(k_, { d, pose: q.pose, flat: Math.abs(q.pose[4 * u + u]) > 0.9 }); }
+  by.set(key(start), { ...by.get(key(start)), d: 0, pose: start, flat: Math.abs(start[4 * u + u]) > 0.9 });
+  const L = [...by].sort((a, b) => b[1].flat - a[1].flat || (a[0] < b[0] ? -1 : 1)), i = L.findIndex(x => x[0] === key(spot.pose)); if (L.length < 2) return nudge('turn');
+  spot.pose = [...L[(i + 1) % L.length][1].pose]; spot.turning = { start, last: spot.pose }; spot.at = -1; if (spot.checked) spot.fit = fitOf(spot.pose); panel(); redraw();
 }
 function useSpot() {
   const { key, part, color: c, pose } = spot;

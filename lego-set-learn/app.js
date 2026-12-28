@@ -1,8 +1,8 @@
-import { loadSet, mul, inverse, near } from './data.js?v=4';
-import { Renderer } from './render.js?v=4';
-import { Solver, LENS } from './solver.js?v=4';
-import { Again } from './again.js?v=4';
-import { Book, saved, save, sha256 } from './book.js?v=4';
+import { loadSet, mul, inverse, near } from './data.js?v=5';
+import { Renderer } from './render.js?v=5';
+import { Solver, LENS } from './solver.js?v=5';
+import { Again } from './again.js?v=5';
+import { Book, saved, save, sha256 } from './book.js?v=5';
 
 const $ = id => document.getElementById(id);
 function h(tag, props = {}, ...kids) {
@@ -15,7 +15,7 @@ const level = p => p == null ? 'none' : p >= 0.85 ? 'sure' : p >= 0.6 ? 'check' 
 const rating = { sure: 'High confidence', check: 'Medium confidence', bad: 'Low confidence', none: 'Not rated' };
 const word = { sure: 'Sure', check: 'Check this', bad: 'Probably wrong', none: 'Not rated' };
 
-let index, gpu, core, S = null, k = 0, sel = null, mode = 'step', spot = null, showMain = false, fade = true, cam = null, atHome = true, book = null, job = 0, again = null;
+let index, gpu, core, S = null, k = 0, sel = null, mode = 'step', spot = null, showMain = false, look = 0, cam = null, atHome = true, book = null, job = 0, again = null;
 let edits = null;            // { bricks: {inst: {...}}, added: [...], reads: {...}, ok: {...}, notes: {...} }
 // A step as shown: solved again after a correction, or as recorded. Entries that were solved again say which corrections are in them.
 const at = i => again?.step(i) ?? { s: S.run.steps[i], inst: S.run.inst, poses: S.run.poses };
@@ -57,18 +57,29 @@ function paint() {
   const d = Math.min(devicePixelRatio || 1, 3), w = Math.round(canvas.clientWidth * d), ht = Math.round(canvas.clientHeight * d); if (!w || !ht) return;
   if (canvas.width !== w || canvas.height !== ht) { canvas.width = w; canvas.height = ht; if (atHome) home(); }
   if (!cam) home();
-  const list = shown().map(b => ({ ...b, ...style(b) }));
+  const now = current(), layers = look === 1 && through(), list = shown().map(b => ({ ...b, ...style(b, now(b)), layer: layers ? now(b) ? 1 : 2 : 0 }));
   gpu.draw(canvas, list, { R: cam.R, s: cam.s * d, x: cam.x * d, y: cam.y * d, cx: cam.cx * d, cy: cam.cy * d, z0: cam.z0, lens: cam.lens }, 1.15 * d);
 }
+// How bricks from earlier steps are drawn. See-through shows this step's bricks through them.
+const LOOKS = ['faded', 'see-through', 'hidden', 'solid'];
+// The bricks a step is about: its new ones, or the section that it attaches.
+function current() {
+  const s = step(), p = k ? at(k - 1).s : null, joins = p?.main && !s.main ? new Set(p.parts.map(x => String(x[0]))) : null, f = b => b.fresh || b.moving || b.key === sel || !!joins?.has(b.key);
+  return f;
+}
+const through = () => !showMain && (look === 1 || look === 2) && bricks().some(current());
 function shown() {
+  const list = placed(); return look === 2 && through() ? list.filter(current()) : list;
+}
+function placed() {
   return spot?.pose ? [...bricks().filter(b => !held(b.key)), ...pieces(spot.pose).map(b => ({ ...b, fresh: true, moving: true }))] : bricks();
 }
-function style(b) {
+function style(b, now) {
   if (b.key === sel || b.moving || sel && !spot && unit(sel).includes(b.key)) return { line: [0.03, 0.4, 0.95], width: 2.6 };
-  const old = fade && !b.fresh && !showMain, l = b.fresh && !b.fixed ? level(b.conf) : 'sure';
+  const old = look !== 3 && !now && !showMain, l = b.fresh && !b.fixed ? level(b.conf) : 'sure';
   if (l === 'bad') return { line: [0.85, 0.12, 0.08], width: 2.2 };
   if (l === 'check') return { line: [0.9, 0.5, 0], width: 1.9 };
-  return { fade: old ? 0.62 : 0 };
+  return { fade: old ? look === 1 ? 0.75 : 0.62 : 0 };
 }
 // The booklet's own angle, fitted to the pane.
 function home() {
@@ -85,7 +96,7 @@ function home() {
 const eye = (R, p) => [0, 1, 2].map(r => R[3 * r] * p[0] + R[3 * r + 1] * p[1] + R[3 * r + 2] * p[2]);
 // A view as the taps need it: rotation, camera, and the middle of the picture in LDraw units. see() gives where a point appears, and its depth.
 const viewEye = v => ({ R: v.R, lens: v.z0 == null ? 0 : LENS, z0: v.z0 ?? 0, u: (v.W / 2 - v.ox) / v.s, v: (v.H / 2 - v.oy) / v.s });
-const camEye = () => ({ R: cam.R, lens: cam.lens, z0: cam.z0, u: (cam.cx - cam.x) / cam.s, v: (cam.cy - cam.y) / cam.s });
+const camEye = () => ({ through: through(), R: cam.R, lens: cam.lens, z0: cam.z0, u: (cam.cx - cam.x) / cam.s, v: (cam.cy - cam.y) / cam.s });
 const shrink = (C, z) => C.lens ? C.lens / (C.lens + z - C.z0) : 1;
 const see = (C, p) => { const e = eye(C.R, p), g = shrink(C, e[2]); return [C.u + (e[0] - C.u) * g, C.v + (e[1] - C.v) * g, e[2]]; };
 const middle = () => { const b = bricks(), n = b.length || 1; return [3, 7, 11].map(i => b.reduce((a, x) => a + x.pose[i], 0) / n); };
@@ -112,7 +123,9 @@ function touch(el, { one, two, tap, grab, drag }) {
   el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
   el.addEventListener('wheel', e => { e.preventDefault(); const [x, y] = at(e); two(0, 0, x, y, Math.exp(-e.deltaY * 0.002)); }, { passive: false });
 }
-function pick(x, y, list = shown()) { return cast((x - cam.x) / cam.s, (y - cam.y) / cam.s, camEye(), list)?.key ?? null; }
+function pick(x, y) {
+  const hit = list => cast((x - cam.x) / cam.s, (y - cam.y) / cam.s, camEye(), list)?.key ?? null, list = shown(); return (through() ? hit(list.filter(current())) : null) ?? hit(list);
+}
 // The nearest brick under a point of a view, and where it is hit in model space. u, v are view coordinates in LDraw units.
 function cast(u, v0, C, list) {
   const o = [u, v0], R = C.R, body = S.body; let best = null, bz = 1e9;
@@ -226,7 +239,7 @@ function visible(part, pose, C, rest) {
 }
 function dropAt(u, v, C, dragging = false, trust = 150) {
   const all = openPlaces(), [lo, hi] = spot.box, half = Math.min(...[0, 1, 2].map(i => hi[i] - lo[i])) / 2;
-  const rest = others(), hit = cast(u, v, C, rest)?.point, now = spot.pose, L = [];
+  const rest = others(), front = C.through ? rest.filter(current()) : rest, hit = cast(u, v, C, front)?.point, now = spot.pose, L = [];
   for (const q of all) {
     const e = see(C, q.c); let d = Math.hypot(e[0] - u, e[1] - v); if (d > 70) continue;
     if (hit && !dragging) d = Math.min(d, Math.hypot(e[0] - u, e[1] - v + half * 0.8) + 4) + 0.35 * Math.max(Math.hypot(...hit.map((x, i) => x - q.c[i])) - half, 0);   // on top of what was tapped counts as well as right at it
@@ -234,7 +247,7 @@ function dropAt(u, v, C, dragging = false, trust = 150) {
     if (now && turned(q.pose, now)) d += dragging ? 30 : spot.checked ? 5 : 14;
     L.push({ q, d: d - Math.min(q.links, 4) });
   }
-  L.sort((a, b) => a.d - b.d); core?.setModel(rest); const near_ = []; for (const x of L.slice(0, 80)) { if (near_.length >= (dragging ? 1 : 10) || near_.length && x.d > near_[0].d + 45) break; if (!clash(x.q.pose) && pieces(x.q.pose).some(b => visible(b.part, b.pose, C, rest))) near_.push(x); }
+  L.sort((a, b) => a.d - b.d); core?.setModel(rest); const near_ = []; for (const x of L.slice(0, 80)) { if (near_.length >= (dragging ? 1 : 10) || near_.length && x.d > near_[0].d + 45) break; if (!clash(x.q.pose) && pieces(x.q.pose).some(b => visible(b.part, b.pose, C, front))) near_.push(x); }
   if (!near_.length) { spot.tip = 'I see nothing it could attach to there.'; if (!dragging) panel(); return; }
   spot.tip = null;
   if (spot.checked) { const left = core.unexplained(); for (const x of near_) x.fit = gained(x.q.pose, left); if (!dragging) { const top = Math.max(...near_.map(x => x.fit)); for (const x of near_) x.d += (top - x.fit) * trust; near_.sort((a, b) => a.d - b.d); } }
@@ -321,7 +334,7 @@ function reason(inst, first) {
 function score() {
   const s = step(), c = stepScore(k), l = level(c), n = bricks().length, d = doubtful(k);
   $('score').replaceChildren(h('span', { class: 'chip' }, `Step ${s.no}, ${say(n, 'brick')}`), c != null ? h('span', { class: 'chip ' + l }, `${rating[l]}${d ? `, ${say(d, 'doubtful brick')}` : ''}`) : '', showMain ? h('span', { class: 'chip' }, 'Main build, set aside') : s.kind === 'section' ? h('span', { class: 'chip' }, 'Separate section') : '');
-  $('other').hidden = !s.main; $('other').textContent = showMain ? 'This section' : 'Main build'; $('home').disabled = !s.view; $('compare').hidden = !book || !s.view || showMain; $('only').setAttribute('aria-pressed', String(fade));
+  $('other').hidden = !s.main; $('other').textContent = showMain ? 'This section' : 'Main build'; $('home').disabled = !s.view; $('compare').hidden = !book || !s.view || showMain; $('only').textContent = `Old bricks: ${LOOKS[look]}`; $('only').hidden = showMain;
 }
 function strip() {
   $('strip').replaceChildren(...S.run.steps.map((s, i) => { const c = stepScore(i), wait = again?.sum(i) && !again.valid(i), l = edits.ok[i] ? 'sure' : level(c); return h('span', { class: l + (i === k ? ' now' : '') + (wait ? ' wait' : ''), role: 'listitem', title: `Step ${s.no}`, style: `height:${c == null ? 30 : 30 + 65 * Math.max((c - 0.4) / 0.6, 0)}%` }); }));
@@ -394,7 +407,7 @@ async function chooseFile(file) {
 $('file').onchange = e => { chooseFile(e.target.files[0]); e.target.value = ''; };
 $('sets').onchange = e => openSet(e.target.value).catch(fail);
 $('prev').onclick = () => goStep(k - 1); $('next').onclick = () => goStep(k + 1); $('review').onclick = send;
-$('home').onclick = () => { home(); redraw(); }; $('only').onclick = () => { fade = !fade; score(); redraw(); }; $('other').onclick = () => { showMain = !showMain; sel = null; mode = 'step'; home(); panel(); redraw(); };
+$('home').onclick = () => { home(); redraw(); }; $('only').onclick = () => { look = (look + 1) % LOOKS.length; score(); redraw(); }; $('other').onclick = () => { showMain = !showMain; sel = null; mode = 'step'; home(); panel(); redraw(); };
 { const s = $('strip'), at = e => { const r = s.getBoundingClientRect(), i = Math.floor((e.clientX - r.left) / r.width * S.run.steps.length); if (i !== k) goStep(Math.min(Math.max(i, 0), S.run.steps.length - 1)); }; let on = false; s.onpointerdown = e => { on = true; s.setPointerCapture(e.pointerId); at(e); }; s.onpointermove = e => on && at(e); s.onpointerup = s.onpointercancel = () => on = false; }
 { const c = $('compare'), pic = $('picture'); let holding = false;
   const start = async e => { e.preventDefault(); if (holding || !book) return; holding = true; c.setPointerCapture?.(e.pointerId); if (!atHome) home(); paint(); const v = step().view, [x, y, w, ht] = cam.box, d = Math.min(devicePixelRatio || 1, 3), p = await book.crop(v.page, v.bbox, w * d / (v.bbox[2] - v.bbox[0])); if (!holding) return; pic.width = p.width; pic.height = p.height; pic.getContext('2d').drawImage(p, 0, 0); Object.assign(pic.style, { left: x + 'px', top: y + 'px', width: w + 'px', height: ht + 'px' }); pic.hidden = false; };

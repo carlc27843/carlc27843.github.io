@@ -1,7 +1,7 @@
 // Keeps the steps that were solved again after corrections, and knows which ones still need it.
 // The recorded run is never changed: corrections always refer to it, and a step solved again only replaces what is shown.
-import { plan } from './search.js?v=4';
-import { saved, save } from './book.js?v=4';
+import { plan } from './search.js?v=5';
+import { saved, save } from './book.js?v=5';
 const FORM = 1;      // raise when kept results no longer fit the code
 
 export class Again {
@@ -28,7 +28,7 @@ export class Again {
   start() {
     const from = this.first(); this.running = false; this.now = null; if (from < 0) { this.finish(); return; }
     if (!this.worker) {
-      this.worker = new Worker(new URL('./again-worker.js?v=4', import.meta.url), { type: 'module' }); this.worker.onmessage = e => this.hear(e.data);
+      this.worker = new Worker(new URL('./again-worker.js?v=5', import.meta.url), { type: 'module' }); this.worker.onmessage = e => this.hear(e.data);
       this.worker.onerror = e => { e.preventDefault?.(); this.fail(e.message || 'this browser could not start it'); };
       const { run, parts, body } = this.set; this.worker.postMessage({ load: { run, parts, body } });
     }

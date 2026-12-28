@@ -1,7 +1,7 @@
 // Draws the model with WebGPU: flat plastic colours and dark outlines, seen like in the booklet: from far away, with a slight perspective.
 const SHADER = /* wgsl */`
 struct View { r0: vec4f, r1: vec4f, r2: vec4f, a: vec4f, b: vec4f, c: vec4f };   // rotation; a = scale, offset x, offset y, line width; b = width, height, depth centre, depth range; c = middle of the picture x, y, depth there, camera distance (0: no perspective)
-struct Brick { m0: vec4f, m1: vec4f, m2: vec4f, color: vec4f, line: vec4f, fade: vec4f };   // fade = how far to mix towards paper, own-colour only flag
+struct Brick { m0: vec4f, m1: vec4f, m2: vec4f, color: vec4f, line: vec4f, fade: vec4f };   // fade = how far to mix towards paper, layer: 1 in front of everything in layer 2, 0 for no layers
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<storage, read> bricks: array<Brick>;
 @group(0) @binding(2) var<storage, read> palette: array<vec4f>;
@@ -14,13 +14,14 @@ fn clip(e: vec3f) -> vec4f {
   if (view.c.w > 0) { let g = view.c.w / (view.c.w + z - view.c.z); p = view.c.xy + (p - view.c.xy) * g; z = view.c.w * (1 - g); }      // this depth stays linear across the picture
   return vec4f(p.x / view.b.x * 2 - 1, 1 - p.y / view.b.y * 2, clamp((z - view.b.z) / view.b.w * 0.5 + 0.5, 0, 1), 1);
 }
+fn layer(z: f32, l: f32) -> f32 { return select(z, z * 0.5 + (l - 1) * 0.5, l > 0); }
 struct Face { @builtin(position) pos: vec4f, @location(0) n: vec3f, @location(1) @interpolate(flat) color: vec4f, @location(2) @interpolate(flat) fade: vec4f };
 @vertex fn faceV(@builtin(instance_index) i: u32, @location(0) p: vec4<i32>, @location(1) n: vec4f) -> Face {
   let b = bricks[i]; var o: Face;
   o.pos = clip(place(b, vec3f(p.xyz) * 0.05));
   let k = vec4f(n.xyz, 0); o.n = eye(vec3f(dot(b.m0, k), dot(b.m1, k), dot(b.m2, k)));
   o.color = b.color; if (p.w >= 0) { o.color = palette[p.w]; }
-  o.fade = b.fade; return o;
+  o.pos.z = layer(o.pos.z, b.fade.y); o.fade = b.fade; return o;
 }
 @fragment fn faceF(v: Face) -> @location(0) vec4f {
   var n = normalize(v.n); if (n.z > 0) { n = -n; }
@@ -36,7 +37,7 @@ struct Line { @builtin(position) pos: vec4f, @location(0) @interpolate(flat) col
   var d = (eb.xy - ea.xy) * view.a.x; let len = length(d); d = select(vec2f(1, 0), d / max(len, 1e-4), len > 1e-4);
   let end = f32(k & 1u); let side = f32((k >> 1u) & 1u) * 2 - 1; let w = view.a.w * q.line.w * 0.5;
   let e = mix(ea, eb, end) - vec3f(0, 0, 0.45); let push = d * (end * 2 - 1) * w * 0.5 + vec2f(-d.y, d.x) * side * w;
-  var o: Line; o.pos = clip(e); o.pos.x += push.x / view.b.x * 2; o.pos.y -= push.y / view.b.y * 2; o.color = vec4f(mix(q.line.rgb, PAPER, q.fade.x * 0.75), 1); return o;
+  var o: Line; o.pos = clip(e); o.pos.z = layer(o.pos.z, q.fade.y); o.pos.x += push.x / view.b.x * 2; o.pos.y -= push.y / view.b.y * 2; o.color = vec4f(mix(q.line.rgb, PAPER, q.fade.x * 0.75), 1); return o;
 }
 @fragment fn lineF(v: Line) -> @location(0) vec4f { return v.color; }
 `;
@@ -80,14 +81,14 @@ export class Renderer {
     }
     return t;
   }
-  // bricks: [{ part, color, pose, fade, line: [r,g,b], width }]; cam: { R, s, x, y, and with perspective cx, cy, z0, lens } in canvas pixels
+  // bricks: [{ part, color, pose, fade, layer, line: [r,g,b], width }]; layer 1 is drawn over layer 2, wherever it is; cam: { R, s, x, y, and with perspective cx, cy, z0, lens } in canvas pixels
   draw(canvas, bricks, cam, lineWidth = 1.5) {
     const d = this.device, t = this.target(canvas), data = new Float32Array(Math.max(bricks.length, 1) * FLOATS), n = Math.min(bricks.length, MAX);
     let lo = 1e9, hi = -1e9;
     for (let i = 0; i < n; i++) {
       const b = bricks[i], c = this.colors[b.color] ?? { rgb: [128, 128, 128], alpha: 255 }, dark = c.lite, z = cam.R[6] * b.pose[3] + cam.R[7] * b.pose[7] + cam.R[8] * b.pose[11], r = this.parts[b.part].solid.r;
       lo = Math.min(lo, z - r); hi = Math.max(hi, z + r);
-      data.set(b.pose, i * FLOATS); data.set([...c.rgb.map(x => x / 255), c.alpha / 255, ...(b.line ?? (dark ? [0.62, 0.64, 0.66] : [0.13, 0.13, 0.15])), b.width ?? 1, b.fade ?? 0, 0, 0, 0], i * FLOATS + 12);
+      data.set(b.pose, i * FLOATS); data.set([...c.rgb.map(x => x / 255), c.alpha / 255, ...(b.line ?? (dark ? [0.62, 0.64, 0.66] : [0.13, 0.13, 0.15])), b.width ?? 1, b.fade ?? 0, b.layer ?? 0, 0, 0], i * FLOATS + 12);
     }
     if (cam.lens) [lo, hi] = [lo, hi].map(z => cam.lens * (1 - cam.lens / (cam.lens + z - cam.z0)));
     d.queue.writeBuffer(this.brickBuf, 0, data);

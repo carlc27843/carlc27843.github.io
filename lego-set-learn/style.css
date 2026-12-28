@@ -29,7 +29,7 @@ a { color: var(--act); }
 .chip { background: rgb(255 255 255 / .92); border: 1px solid var(--line); border-radius: 9px; padding: 3px 8px; font-size: 13px; font-weight: 600; }
 .sure { color: var(--sure); } .check { color: var(--check); } .bad { color: var(--bad); }
 #tools { position: absolute; left: 6px; right: 6px; bottom: 6px; display: flex; gap: 5px; overflow-x: auto; scrollbar-width: none; }
-#tools button { font-size: 13px; min-height: 36px; padding: 4px 10px; white-space: nowrap; background: rgb(255 255 255 / .92); } #tools button[aria-pressed=true] { background: #dbe8f8; }
+#tools button { font-size: 13px; min-height: 36px; padding: 4px 8px; white-space: nowrap; background: rgb(255 255 255 / .92); } #tools button[aria-pressed=true] { background: #dbe8f8; }
 #fail { position: absolute; inset: 25% 16px auto; text-align: center; }
 footer { padding: 6px 0 4px; }
 nav { display: flex; gap: 6px; padding: 0 10px; align-items: center; }

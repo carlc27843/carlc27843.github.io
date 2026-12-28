@@ -1,8 +1,8 @@
-import { loadSet, mul, inverse, near } from './data.js?v=6';
-import { Renderer } from './render.js?v=6';
-import { Solver, LENS } from './solver.js?v=6';
-import { Again } from './again.js?v=6';
-import { Book, saved, save, sha256 } from './book.js?v=6';
+import { loadSet, mul, inverse, near } from './data.js?v=7';
+import { Renderer } from './render.js?v=7';
+import { Solver, LENS } from './solver.js?v=7';
+import { Again } from './again.js?v=7';
+import { Book, saved, save, sha256 } from './book.js?v=7';
 
 const $ = id => document.getElementById(id);
 function h(tag, props = {}, ...kids) {
@@ -37,7 +37,7 @@ function bricks(i = k, main = showMain) {
     const key = inst < N ? String(inst) : a.ids[inst - N], add = inst < N ? null : edits.added.find(x => x.id === key), e = add ?? edits.bricks[key]; if (e?.removed) continue;
     let [part, col] = a.inst[inst], pose = a.poses[p];
     if (e && !done(add ? key : 'b' + key, again?.fixes.find(f => f.id === (add ? key : 'b' + key)))) { if (e.part) [part, col] = [e.part, e.color]; if (e.pose) pose = add ? e.pose : carry(e.pose, inst, e.step, i); }
-    out.push({ key, part: S.index[part], color: col, pose, fresh: fresh.has(inst), conf: add ? null : confOf(inst, i), fixed: !!e, added: !!add });
+    out.push({ key, part: S.index[part], color: col, pose, fresh: fresh.has(inst), conf: add ? null : confOf(inst, i), fixed: !!e && !e.kept, added: !!add });
   }
   for (const x of edits.added) if (x.step <= i && !(a.fixes && x.id in a.fixes) && (x.anchor == null || list.some(y => y[0] === x.anchor)))
     out.push({ key: x.id, part: S.index[x.part], color: x.color, pose: x.anchor == null ? x.pose : carry(x.pose, x.anchor, x.step, i), fresh: x.step === i, conf: null, fixed: true, added: true });
@@ -265,7 +265,9 @@ function useSpot() {
   if (spot.why === 'missing') { const near_ = bricks().filter(b => !b.added).map(b => [Math.hypot(...[3, 7, 11].map(i => b.pose[i] - pose[i])), +b.key]).sort((a, b) => a[0] - b[0])[0]; edits.added.push({ id: key, step: k, part, color: c, pose, anchor: near_ ? near_[1] : null }); }
   else if (key[0] === 'm') Object.assign(edits.added.find(a => a.id === key), { part, color: c, step: k, pose });
   else { const [p0, c0] = S.run.inst[key], e = { ...edits.bricks[key], step: k, pose }; if (part !== p0 || c !== c0) { e.part = part; e.color = c; } edits.bricks[key] = e; }
-  if (edits.bricks[key]) { delete edits.bricks[key].lead; for (const m of spot.mates) edits.bricks[m.key] = { ...edits.bricks[m.key], step: k, pose: mul(pose, m.rel), lead: key }; }
+  if (edits.bricks[key]) { delete edits.bricks[key].lead; delete edits.bricks[key].kept; for (const m of spot.mates) edits.bricks[m.key] = { ...edits.bricks[m.key], step: k, pose: mul(pose, m.rel), lead: key, kept: undefined };
+    // one brick taken out of a sub-build: the rest of it stays where it is shown, instead of being placed anew
+    if (spot.why === 'spot' && !spot.whole) for (const b of others()) if (unit(key).includes(b.key) && !edits.bricks[b.key]) edits.bricks[b.key] = { step: k, pose: b.pose, lead: key, kept: true }; }
   delete edits.ok[k]; spot = null; sel = key; mode = 'brick'; keep(); panel(); redraw(); strip();
 }
 // Takes back the fix of a brick, and of the sub-build that was moved with it.
@@ -296,7 +298,7 @@ function panel() {
     const part = S.parts[b.part].id, l = level(b.conf), first = b.added ? null : at(addedAt(+sel)).s;
     p.replaceChildren(h('div', { class: 'row' }, h('h2', {}, title(b.part), h('div', { class: 'small' }, `${color(b.color)}${first ? `, added in step ${first.no}` : ''}${unit(sel).length ? `, in a sub-build of ${unit(sel).length}` : ''}`)), btn('Done', () => { sel = null; mode = 'step'; panel(); redraw(); })),
       h('div', {}, b.fixed ? [h('b', { class: 'sure' }, b.added ? 'You added this brick' : 'You corrected this brick'), h('span', { class: 'small' }, ' Later steps keep it there.')] : [h('b', { class: l }, rating[l]), h('span', { class: 'small' }, first?.moved?.includes(+sel) ? ': it moved when I solved this step again.' : reason(+sel, S.run.steps[S.born[+sel]]))]),
-      h('div', { class: 'row' }, btn('Wrong spot', () => startSpot(sel, part, b.color, b.pose, 'spot'), b.fixed ? '' : 'main'), btn('Wrong piece', () => choose('Which piece is it?', v => startSpot(sel, v.part, v.color, b.pose, 'piece'))),
+      h('div', { class: 'row' }, btn(unit(sel).length ? 'Move sub-build' : 'Wrong spot', () => startSpot(sel, part, b.color, b.pose, 'spot'), b.fixed ? '' : 'main'), unit(sel).length ? btn('Move this brick', () => startSpot(sel, part, b.color, b.pose, 'spot', false)) : '', btn('Wrong piece', () => choose('Which piece is it?', v => startSpot(sel, v.part, v.color, b.pose, 'piece'))),
         btn('Shouldn’t be here', () => { if (b.added) edits.added = edits.added.filter(a => a.id !== sel); else edits.bricks[sel] = { step: k, removed: true }; delete edits.ok[k]; sel = null; mode = 'step'; keep(); panel(); redraw(); strip(); }), b.fixed && !b.added && btn('Undo my fix', () => { undoFix(sel); keep(); panel(); redraw(); strip(); })));
     return;
   }
@@ -361,8 +363,8 @@ const total = () => Object.values(edits.bricks).filter(e => !e.lead).length + ed
 const count = () => { $('review').textContent = `Fixes: ${total()}`; };
 function fixes() {
   const no = i => S.run.steps[i].no, name = (p, c) => `${color(c)} ${S.parts[S.index[p]]?.name ?? p}`, out = [], r = p => p.map(x => +x.toFixed(3));
-  for (const [id, e] of Object.entries(edits.bricks)) { const [p, c] = S.run.inst[id], was = poseAt(e.step, +id), kind = e.removed ? 'extra' : e.part ? (e.part === p ? 'wrong_colour' : 'wrong_part') : 'wrong_place';
-    out.push({ id: 'b' + id, i: e.step, text: `${name(p, c)}: ` + (e.removed ? 'should not be here' : e.part ? `is really ${name(e.part, e.color)}` : e.lead ? 'moved with its sub-build' : 'is in the wrong spot'), undo: () => undoFix(id), data: { step: no(e.step), index: e.step, kind, inst: +id, part: p, color: c, was, ...(e.part && { new_part: e.part, new_color: e.color }), ...(e.pose && { pose: r(e.pose) }) } }); }
+  for (const [id, e] of Object.entries(edits.bricks)) { const [p, c] = S.run.inst[id], was = poseAt(e.step, +id), kind = e.kept ? 'kept' : e.removed ? 'extra' : e.part ? (e.part === p ? 'wrong_colour' : 'wrong_part') : 'wrong_place';
+    out.push({ id: 'b' + id, i: e.step, kept: e.kept, text: `${name(p, c)}: ` + (e.removed ? 'should not be here' : e.part ? `is really ${name(e.part, e.color)}` : e.lead ? 'moved with its sub-build' : 'is in the wrong spot'), undo: () => undoFix(id), data: { step: no(e.step), index: e.step, kind, inst: +id, part: p, color: c, was, ...(e.part && { new_part: e.part, new_color: e.color }), ...(e.pose && { pose: r(e.pose) }) } }); }
   for (const a of edits.added) out.push({ id: a.id, i: a.step, text: `${name(a.part, a.color)}: missing`, undo: () => edits.added = edits.added.filter(x => x !== a), data: { step: no(a.step), index: a.step, kind: 'missing', part: a.part, color: a.color, pose: r(a.pose), anchor: a.anchor } });
   for (const [id, j] of Object.entries(edits.reads)) { const [i, n] = id.split(':').map(Number), q = S.run.steps[i].reads[n]; out.push({ id: 'r' + id, i, text: `Read ${S.run.inventory[q.inv].name}, but it is ${S.run.inventory[j].name}`, undo: () => delete edits.reads[id], data: { step: no(i), index: i, kind: 'misread_piece', read: n, page: S.run.steps[i].page, bbox: q.bbox, was: S.run.inventory[q.inv].id, element: S.run.inventory[j].id } }); }
   for (const [i, t] of Object.entries(edits.notes)) out.push({ i: +i, text: `Note: ${t}`, undo: () => delete edits.notes[i], data: { step: no(i), index: +i, kind: 'note', text: t } });
@@ -372,13 +374,13 @@ function fixes() {
 const solverFixes = () => fixes().filter(x => x.id).map(x => ({ id: x.id, data: x.data }));
 function message() {
   const f = fixes(), ok = Object.keys(edits.ok).map(i => S.run.steps[i].no), json = { format: 'lego-set-learn fixes 1', set: S.run.set, solver: S.run.solver, recorded: S.run.recorded, right_steps: ok, fixes: f.map(x => x.data) };
-  return `Corrections for ${S.run.title} (${S.run.set})\n${f.map(x => `- Step ${x.data.step}: ${x.text}`).join('\n') || '- No fixes'}${ok.length ? `\nSteps marked right: ${ok.join(', ')}` : ''}\n\n\`\`\`json\n${JSON.stringify(json)}\n\`\`\``;
+  return `Corrections for ${S.run.title} (${S.run.set})\n${f.filter(x => !x.kept).map(x => `- Step ${x.data.step}: ${x.text}`).join('\n') || '- No fixes'}${ok.length ? `\nSteps marked right: ${ok.join(', ')}` : ''}\n\n\`\`\`json\n${JSON.stringify(json)}\n\`\`\``;
 }
 function send() {
   const d = $('dialog'), f = fixes(), ok = Object.keys(edits.ok).length, text = message(), done = h('span', { class: 'small' }), copy = async () => { try { await navigator.clipboard.writeText(text); done.textContent = 'Copied. Paste it into the project thread.'; } catch { const t = h('textarea'); t.value = text; d.append(t); t.select(); done.textContent = 'Copy the text below.'; } };
   d.replaceChildren(h('div', { class: 'row' }, h('h2', {}, `${say(total(), 'fix', 'fixes')} for ${S.run.title}`), btn('Close', () => d.close())),
     f.length || ok ? h('p', { class: 'small' }, `Send these to Claude in the LegoBits thread.${ok ? ` ${say(ok, 'step')} marked right will be included.` : ''}`) : h('p', {}, 'Nothing yet. Tap a brick or a piece that looks wrong.'),
-    h('ul', {}, f.map(x => h('li', {}, h('span', {}, h('b', {}, `Step ${x.data.step} `), x.text), btn('See', () => { d.close(); goStep(x.i); }), btn('Undo', () => { x.undo(); keep(); send(); panel(); redraw(); strip(); })))),
+    h('ul', {}, f.filter(x => !x.kept).map(x => h('li', {}, h('span', {}, h('b', {}, `Step ${x.data.step} `), x.text), btn('See', () => { d.close(); goStep(x.i); }), btn('Undo', () => { x.undo(); keep(); send(); panel(); redraw(); strip(); })))),
     f.length || ok ? h('div', { class: 'row' }, btn('Copy for Claude', copy, 'main'), navigator.share && btn('Share…', () => navigator.share({ text }).catch(() => {})), done) : '');
   if (!d.open) d.showModal();
 }

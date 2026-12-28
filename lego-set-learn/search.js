@@ -32,16 +32,25 @@ export function plan(run, fixes) {
   for (const f of fixes) {
     const k = f.index; if (f.kind === 'note' || !(k in run.steps)) continue;
     if (f.kind === 'missing') { fixed.set(inst.length, { pose: f.pose, add: k, at: k }); inst.push([f.part, f.color]); from = Math.min(from, k); continue; }
-    if (f.kind === 'misread_piece') {
-      const id = e => typeof e === 'object' && e ? e.id : e, find = e => run.inventory.find(v => String(v.id) === String(id(e))), a = find(f.was), b = find(f.element); if (!a || !b?.part) continue;
-      for (const i of run.steps[k].new) if (run.inst[i][0] === a.part && run.inst[i][1] === a.color) fixed.set(i, { part: b.part, color: b.color }); from = Math.min(from, k); continue;
-    }
+    if (f.kind === 'misread_piece') { from = Math.min(from, k); continue; }
     const i = f.inst, first = run.steps.findIndex(s => s.new.includes(i)), old = fixed.get(i) ?? {}, F = { ...old };
     if (f.kind === 'extra') F.pose = null; else F.pose = f.pose ?? f.was;
     if (f.new_part) F.part = f.new_part; if (f.new_color !== undefined && f.new_color !== null) F.color = f.new_color;
     // go back to the step that added the brick, unless its section has moved since
     let j = first >= 0 && first <= k ? first : k; if (j < k && F.pose && !run.steps[j].parts.some(([q, p]) => q !== i && at(k, q) === p)) j = k;
     if (F.pose) F.at = j; fixed.set(i, F); from = Math.min(from, j);
+  }
+  // What was read wrongly changes only which pieces a step adds: two reads that were swapped change nothing.
+  const reads = new Map(); for (const f of fixes) if (f.kind === 'misread_piece' && f.index in run.steps) reads.set(f.index, [...(reads.get(f.index) ?? []), f]);
+  for (const [k, l] of reads) {
+    const s = run.steps[k], find = e => run.inventory.find(v => String(v.id) === String(typeof e === 'object' && e ? e.id : e)), lost = [], got = [], is = (i, v) => run.inst[i][0] === v.part && run.inst[i][1] === v.color, free = new Set(s.new.filter(i => { const f = fixed.get(i); return !f || f.pose && !f.part; }));
+    for (const f of l) {
+      const a = find(f.was), b = find(f.element); if (!a?.part || !b?.part) continue;
+      const alone = !(s.reads ?? []).some((r, n) => run.inventory[r.inv] === a && !l.some(x => x.read === n)) && l.filter(x => find(x.was) === a).length === 1, n = alone || !s.reads?.[f.read] ? s.new.filter(i => is(i, a)).length : s.reads[f.read].qty;
+      for (let q = 0; q < n; q++) { lost.push(a); got.push(b); }
+    }
+    for (let q = 0; q < lost.length;) { const m = got.indexOf(lost[q]); if (m < 0) q++; else { lost.splice(q, 1); got.splice(m, 1); } }
+    lost.forEach((a, q) => { const i = [...free].find(i => is(i, a)); if (i === undefined) return; free.delete(i); fixed.set(i, { ...fixed.get(i), part: got[q].part, color: got[q].color }); });
   }
   for (const [i, f] of fixed) if (i < run.inst.length) inst[i] = [f.part ?? inst[i][0], f.color ?? inst[i][1]];
   return { from, fixed, inst };
@@ -172,7 +181,8 @@ export class Search {
       const inUnit = new Set(units.flat().map(b => b.i)), fresh = [...want.keys()].filter(i => !cur.has(i) && !base.has(i) && !inUnit.has(i) && F.get(i)?.pose !== null);
       const pinned = new Set(); for (const i of fresh) { const p = held(i); if (p) { base.set(i, p); pinned.add(i); } } for (const [i, f] of extra) base.set(i, f.pose);
       const todo = fresh.filter(i => !pinned.has(i)), order = [...want.keys()];
-      for (const [a, n] of step.units ?? []) { if (n < 2) continue; const u = order.slice(a, a + n); if (u.every(i => todo.includes(i))) { units.push(u.map(i => ({ ...brick(i), pose: want.get(i) }))); u.forEach(i => todo.splice(todo.indexOf(i), 1)); } }
+      for (const [a, n] of step.units ?? []) { if (n < 2) continue; const u = order.slice(a, a + n).filter(i => todo.includes(i) && !F.get(i)?.part); if (u.length > 1) {      // without the bricks that were corrected
+        units.push(u.map(i => ({ ...brick(i), pose: want.get(i) }))); u.forEach(i => todo.splice(todo.indexOf(i), 1)); } }
       if (!base.size) { const f = todo.length ? [todo.shift()] : units.length ? units.shift().map(b => b.i) : []; f.forEach(i => base.set(i, want.get(i))); }
       todo.forEach(i => units.push([{ ...brick(i), pose: want.get(i) }]));
       const nBase = [...base].map(([i, pose]) => ({ ...brick(i), pose })); let view = await this.see(run, s, picture), left = step.left;

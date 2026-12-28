@@ -58,3 +58,6 @@ dialog ul { padding: 0; margin: 8px 0; list-style: none; } dialog li { display: 
 #strip .wait { background-image: repeating-linear-gradient(135deg, transparent 0 3px, rgb(255 255 255 / .75) 3px 6px); }
 #strip .new { margin-left: 8px; }
 #panel .row:has(~ .hinge) h2 { -webkit-line-clamp: 2; } .hinge { display: flex; align-items: center; gap: 6px; max-width: 480px; margin-top: 4px; } .hinge input { flex: 1; min-width: 60px; accent-color: var(--act); } .hinge button { min-width: 40px; min-height: 38px; padding: 3px 8px; font-size: 14px; } .hinge > :nth-child(5) { min-width: 36px; text-align: right; }
+#turns button { position: absolute; width: 38px; min-height: 38px; height: 38px; padding: 0; font-size: 13px; color: var(--soft); background: rgb(255 255 255 / .8); font-family: system-ui, sans-serif; font-variant-emoji: text; }
+#turns { position: absolute; inset: 0; pointer-events: none; } #turns button { pointer-events: auto; right: 6px; top: calc(50% - 19px); } #turns #turnLeft { right: auto; left: 6px; } #turns #tiltUp { top: calc(50% - 61px); } #turns #tiltDown { top: calc(50% + 23px); }
+@media (max-height: 480px) { #turns button { height: 32px; min-height: 32px; top: calc(50% - 16px); } #turns #tiltUp { top: calc(50% - 50px); } #turns #tiltDown { top: calc(50% + 18px); } }

@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex">
 <title>LEGO set solver review</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="style.css?v=15">
+<link rel="stylesheet" href="style.css?v=16">
 </head>
 <body>
 <header>
@@ -28,6 +28,7 @@
   <section id="model" aria-label="What the solver built">
     <canvas id="view"></canvas><canvas id="picture" hidden></canvas>
     <div id="score"></div>
+    <div id="turns"><button id="turnLeft" aria-label="Turn the model 90° left">◀</button><button id="tiltUp" aria-label="Tilt the model 90° up, to see it from below">▲</button><button id="turnRight" aria-label="Turn the model 90° right">▶</button><button id="tiltDown" aria-label="Tilt the model 90° down, to see it from above">▼</button></div>
     <div id="tools"><button id="only">Old bricks: faded</button><button id="compare" title="Shows the booklet's picture in the same place">Hold to compare</button><button id="home" title="Back to the booklet's angle">Reset view</button><button id="other" hidden>Main build</button></div>
     <p id="fail" hidden></p>
   </section>
@@ -37,6 +38,6 @@
   <div id="panel"></div>
 </footer>
 <dialog id="dialog"></dialog>
-<script type="module" src="app.js?v=15"></script>
+<script type="module" src="app.js?v=16"></script>
 </body>
 </html>

@@ -1,9 +1,9 @@
-import { loadSet, mul, inverse, near } from './data.js?v=15';
-import { Renderer } from './render.js?v=15';
-import { Solver, LENS } from './solver.js?v=15';
-import { Again } from './again.js?v=15';
-import { Joints, axes, swing } from './joints.js?v=15';
-import { Book, saved, save, sha256 } from './book.js?v=15';
+import { loadSet, mul, inverse, near } from './data.js?v=16';
+import { Renderer } from './render.js?v=16';
+import { Solver, LENS } from './solver.js?v=16';
+import { Again } from './again.js?v=16';
+import { Joints, axes, swing } from './joints.js?v=16';
+import { Book, saved, save, sha256 } from './book.js?v=16';
 
 const $ = id => document.getElementById(id);
 function h(tag, props = {}, ...kids) {
@@ -98,7 +98,7 @@ function home() {
     if (x1 < x0) { x0 = y0 = -40; x1 = y1 = 40; }
     const s = Math.min((w - 16) / (x1 - x0), (ht - top - foot) / (y1 - y0), 5); cam = { R: [...R], s, x: w / 2 - s * (x0 + x1) / 2, y: top + (ht - top - foot) / 2 - s * (y0 + y1) / 2, cx: w / 2, cy: ht / 2, z0: 0, lens: 0 };
   }
-  atHome = true;
+  cam.down = downAxis(cam.R); turning++; atHome = true; compass();
 }
 const eye = (R, p) => [0, 1, 2].map(r => R[3 * r] * p[0] + R[3 * r + 1] * p[1] + R[3 * r + 2] * p[2]);
 // A view as the taps need it: rotation, camera, and the middle of the picture in LDraw units. see() gives where a point appears, and its depth.
@@ -107,14 +107,26 @@ const camEye = () => ({ through: through(), R: cam.R, lens: cam.lens, z0: cam.z0
 const shrink = (C, z) => C.lens ? C.lens / (C.lens + z - C.z0) : 1;
 const see = (C, p) => { const e = eye(C.R, p), g = shrink(C, e[2]); return [C.u + (e[0] - C.u) * g, C.v + (e[1] - C.v) * g, e[2]]; };
 const middle = () => { const b = bricks(), n = b.length || 1; return [3, 7, 11].map(i => b.reduce((a, x) => a + x.pose[i], 0) / n); };
-const upAxis = R => [0, 1, 2].reduce((a, j) => Math.abs(R[3 + j]) > Math.abs(R[3 + a]) ? j : a, 0);
-function orbit(dx, dy) {
-  const c = middle(), a = eye(cam.R, c), px = a[0] * cam.s + cam.x, py = a[1] * cam.s + cam.y, u = upAxis(cam.R), sg = Math.sign(cam.R[3 + u]), t = dx * 0.009 * sg, R = cam.R, j = (u + 1) % 3, l = (u + 2) % 3, C = Math.cos(t), N = Math.sin(t);
-  for (let r = 0; r < 3; r++) { const p = R[3 * r + j], q = R[3 * r + l]; R[3 * r + j] = p * C + q * N; R[3 * r + l] = -p * N + q * C; }
-  const e = dy * 0.009, Ce = Math.cos(e), Ne = Math.sin(e), tilt = R[3 + u] * sg * Ce - R[6 + u] * sg * Ne;
-  if (tilt > 0.05) for (let i = 0; i < 3; i++) { const p = R[3 + i], q = R[6 + i]; R[3 + i] = p * Ce - q * Ne; R[6 + i] = p * Ne + q * Ce; }
-  const b = eye(R, c); cam.x = px - b[0] * cam.s; cam.y = py - b[1] * cam.s; cam.z0 += b[2] - a[2]; atHome = false; redraw();
+// The model stands upright: a turn is about its own vertical axis, a tilt goes from straight below (-90°) to straight above (90°), and there is no roll.
+const downAxis = R => { const j = [0, 1, 2].reduce((a, j) => Math.abs(R[3 + j]) > Math.abs(R[3 + a]) ? j : a, 0); return [0, 1, 2].map(i => i === j ? Math.sign(R[3 + j]) : 0); };
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const tilt = () => { const { R, down: d } = cam, f = r => R[r] * d[0] + R[r + 1] * d[1] + R[r + 2] * d[2]; return Math.max(-Math.PI / 2, Math.min(Math.PI / 2, Math.atan2(f(6), f(3)))); };
+function lookAt(yaw, pitch, c) {      // turned by yaw from now, at this tilt, with point c staying where it is on the screen
+  const a = eye(cam.R, c), d = cam.down, px = see(camEye(), c), n = Math.hypot(...cross(cam.R.slice(0, 3), d)), f0 = cross(cam.R.slice(0, 3), d).map(v => v / n), r0 = cross(d, f0), f = f0.map((v, i) => v * Math.cos(yaw) + r0[i] * Math.sin(yaw)), C = Math.cos(pitch), N = Math.sin(pitch);
+  cam.R = [...cross(d, f), ...d.map((v, i) => v * C - f[i] * N), ...f.map((v, i) => v * C + d[i] * N)]; cam.z0 += eye(cam.R, c)[2] - a[2];
+  const q = see(camEye(), c); pan((px[0] - q[0]) * cam.s, (px[1] - q[1]) * cam.s); atHome = false; compass(); redraw();
 }
+const pan = (x, y) => { cam.x += x; cam.y += y; cam.cx += x; cam.cy += y; };
+// What the view turns about: the brick being looked at, or the middle of the build.
+const pivot = () => { if (spot?.pose) return centre(spot.pose); const b = sel && find(sel); return b ? centre(b.pose, S.parts[b.part].box) : middle(); };
+let turning = 0;
+function orbit(dx, dy) { turning++; lookAt(dx * 0.009, Math.max(-Math.PI / 2, Math.min(Math.PI / 2, tilt() + dy * 0.009)), pivot()); }
+// A quarter turn, the way a swipe in that direction goes. Straight above and straight below are the ends of the tilt.
+function quarter(dx, dy) {
+  if (!cam) return; const last = quarter.to?.job === turning ? quarter.to : null, job = ++turning, c = pivot(), p0 = tilt(), p1 = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, (last?.pitch ?? p0) + dy * Math.PI / 2)), yaw = dx * Math.PI / 2 + (last?.left ?? 0), to = quarter.to = { job, pitch: p1, left: yaw }, mine = cam, t0 = performance.now(); let done = 0;
+  const move = () => { if (job !== turning || cam !== mine) return; const t = Math.min((performance.now() - t0) / 240, 1), e = t * t * (3 - 2 * t); lookAt(yaw * e - done, p0 + (p1 - p0) * e, c); done = yaw * e; to.left = yaw - done; if (t < 1) requestAnimationFrame(move); else quarter.to = null; }; requestAnimationFrame(move);
+}
+const compass = () => { if (!cam) return; const p = tilt(); $('tiltDown').disabled = p > Math.PI / 2 - 0.01; $('tiltUp').disabled = p < 0.01 - Math.PI / 2; };
 function zoom(o, x, y, f, min, max) { f = Math.min(Math.max(f, min / o.s), max / o.s); o.x = x - (x - o.x) * f; o.y = y - (y - o.y) * f; o.s *= f; if (o.cx != null) { o.cx = x - (x - o.cx) * f; o.cy = y - (y - o.cy) * f; } }
 // One finger turns or slides, two fingers zoom and slide, a tap picks.
 function touch(el, { one, two, tap, grab, drag }) {
@@ -226,7 +238,7 @@ async function startSpot(key, part, col, pose, why, whole = why === 'spot') {
 }
 function go(i) { if (!spot.list.length) return; spot.at = (i + spot.list.length) % spot.list.length; spot.pose = [...spot.list[spot.at].pose]; spot.fit = spot.list[spot.at].fit; panel(); redraw(); }
 function nudge(dir) {
-  const R = cam.R, u = upAxis(R), sg = -Math.sign(R[3 + u]), flat = [0, 1, 2].filter(j => j !== u), m = spot.pose = [...spot.pose], move = (j, d) => m[4 * j + 3] += d;
+  const R = cam.R, u = cam.down.findIndex(v => v), sg = -cam.down[u], flat = [0, 1, 2].filter(j => j !== u), m = spot.pose = [...spot.pose], move = (j, d) => m[4 * j + 3] += d;
   if (dir === 'up' || dir === 'down') move(u, sg * (dir === 'up' ? 8 : -8));
   else if (dir === 'turn') { const [a, b] = flat; const A = m.slice(4 * a, 4 * a + 3), B = m.slice(4 * b, 4 * b + 3); for (let c = 0; c < 3; c++) { m[4 * a + c] = -B[c]; m[4 * b + c] = A[c]; } }
   else { const slope = j => [R[j], R[3 + j]], ne = flat.map(j => { const [x, y] = slope(j); return [Math.abs(x - y), j, Math.sign(x - y)]; }).sort((a, b) => b[0] - a[0])[0], o = flat.find(j => j !== ne[1]), nw = [o, Math.sign(-R[o] - R[3 + o]) || 1], amount = spot.half ? 10 : 20;
@@ -273,7 +285,7 @@ function dropAt(u, v, C, dragging = false, trust = 150) {
 function turnSpot() {         // next way round that still connects at about the same place, or a plain quarter turn
   // Turn on the spot where the turning began: a brick, or any part of a sub-build, stays as close as possible to where it was.
   const start = spot.turning && near(spot.turning.last, spot.pose, 0.01) ? spot.turning.start : spot.pose, mid = b => centre(b.pose, S.parts[b.part].box), was = pieces(start).map(mid), all = centre(start), gap = (a, b) => Math.hypot(...a.map((x, i) => x - b[i]));
-  const key = m => [0, 1, 2, 4, 5, 6, 8, 9, 10].map(i => Math.round(m[i] * 10) + 0).join(), u = upAxis(cam.R), by = new Map(); core?.setModel(others());
+  const key = m => [0, 1, 2, 4, 5, 6, 8, 9, 10].map(i => Math.round(m[i] * 10) + 0).join(), u = cam.down.findIndex(v => v), by = new Map(); core?.setModel(others());
   // A long piece that flips on its clip or pin ends up far away, but it still sits on the same joint.
   const net = new Joints(S.parts, others()), grip = net.grips(pieces(start)), loose = axes(grip).length ? grip : grip.filter(g => g.kind !== 'stud'), joint = new Set(loose.map(g => g.id)), reach = 2 * Math.hypot(...spot.box[0].map((v, i) => spot.box[1][i] - v)), shares = q => joint.size > 0 && gap(q.c, all) < reach && net.grips(pieces(q.pose)).some(g => joint.has(g.id));
   const still = q => !spot.mates.length && S.parts[S.index[spot.part]].sym.some(y => near(mul(q, y), start));      // looks the same as the start
@@ -470,6 +482,7 @@ async function chooseFile(file) {
 $('file').onchange = e => { chooseFile(e.target.files[0]); e.target.value = ''; };
 $('sets').onchange = e => openSet(e.target.value).catch(fail);
 $('prev').onclick = () => goStep(k - 1); $('next').onclick = () => goStep(k + 1); $('review').onclick = send;
+for (const [id, x, y] of [['turnLeft', -1, 0], ['turnRight', 1, 0], ['tiltUp', 0, -1], ['tiltDown', 0, 1]]) $(id).onclick = () => quarter(x, y);
 $('home').onclick = () => { home(); redraw(); }; $('only').onclick = () => { look = (look + 1) % LOOKS.length; score(); redraw(); }; $('other').onclick = () => { showMain = !showMain; sel = null; mode = 'step'; home(); panel(); redraw(); };
 { const s = $('strip'), at = e => { const r = s.getBoundingClientRect(), i = Math.floor((e.clientX - r.left) / r.width * S.run.steps.length); if (i !== k) goStep(Math.min(Math.max(i, 0), S.run.steps.length - 1)); }; let on = false; s.onpointerdown = e => { on = true; s.setPointerCapture(e.pointerId); at(e); }; s.onpointermove = e => on && at(e); s.onpointerup = s.onpointercancel = () => on = false; }
 { const c = $('compare'), pic = $('picture'); let holding = false;

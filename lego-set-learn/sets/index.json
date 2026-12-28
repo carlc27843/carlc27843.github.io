@@ -7,6 +7,13 @@
   "booklet": "https://www.lego.com/cdn/product-assets/product.bi.core.pdf/6196170.pdf"
  },
  {
+  "set": "41593",
+  "title": "Captain Jack Sparrow",
+  "steps": 27,
+  "sha256": "595e8f5718c5dc7ed62120767a7733f7bdedb81ff19b800c29d3900ec046de39",
+  "booklet": "https://www.lego.com/cdn/product-assets/product.bi.core.pdf/6196182.pdf"
+ },
+ {
   "set": "41592",
   "title": "The Hulk",
   "steps": 27,

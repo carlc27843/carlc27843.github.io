@@ -1,8 +1,8 @@
-import { loadSet, mul, inverse, near } from './data.js?v=8';
-import { Renderer } from './render.js?v=8';
-import { Solver, LENS } from './solver.js?v=8';
-import { Again } from './again.js?v=8';
-import { Book, saved, save, sha256 } from './book.js?v=8';
+import { loadSet, mul, inverse, near } from './data.js?v=9';
+import { Renderer } from './render.js?v=9';
+import { Solver, LENS } from './solver.js?v=9';
+import { Again } from './again.js?v=9';
+import { Book, saved, save, sha256 } from './book.js?v=9';
 
 const $ = id => document.getElementById(id);
 function h(tag, props = {}, ...kids) {
@@ -22,6 +22,10 @@ const at = i => again?.step(i) ?? { s: S.run.steps[i], inst: S.run.inst, poses: 
 const step = () => at(k).s;
 const color = c => S.run.colors[c]?.name ?? `colour ${c}`;
 const title = part => S.parts[part].name;
+// Fixes made on earlier results of this set, as they were kept.
+function earlier() {
+  const out = []; try { for (let i = 0; i < localStorage.length; i++) { const n = localStorage.key(i), own = 'fixes-' + S.run.set; if (n === drawer() || n !== own && !n.startsWith(own + '-')) continue; const edits = JSON.parse(localStorage.getItem(n)); if (['bricks', 'added', 'reads', 'notes'].some(k => Object.keys(edits[k] ?? {}).length)) out.push({ run: n.slice(own.length + 1) || null, edits }); } } catch {} return out;
+}
 // Fixes belong to one run of the solver: brick numbers differ in the next one.
 const drawer = () => 'fixes-' + S.run.set + (S.run.id ? '-' + S.run.id : '');
 const keep = () => { try { localStorage.setItem(drawer(), JSON.stringify(edits)); } catch {} count(); if (again?.update(solverFixes())) { if (book) again.start(); else again.stop(); } };
@@ -382,6 +386,9 @@ function send() {
     f.length || ok ? h('p', { class: 'small' }, `Send these to Claude in the LegoBits thread.${ok ? ` ${say(ok, 'step')} marked right will be included.` : ''}`) : h('p', {}, 'Nothing yet. Tap a brick or a piece that looks wrong.'),
     h('ul', {}, f.filter(x => !x.kept).map(x => h('li', {}, h('span', {}, h('b', {}, `Step ${x.data.step} `), x.text), btn('See', () => { d.close(); goStep(x.i); }), btn('Undo', () => { x.undo(); keep(); send(); panel(); redraw(); strip(); })))),
     f.length || ok ? h('div', { class: 'row' }, btn('Copy for Claude', copy, 'main'), navigator.share && btn('Share…', () => navigator.share({ text }).catch(() => {})), done) : '');
+  const old = earlier(); if (old.length) d.append(h('p', { class: 'small' }, `This set has been solved again since you made some fixes. They do not fit the new result, but they are still here. `, btn('Copy the earlier fixes', async e => {
+    const b = e.target, text = `Corrections for ${S.run.title} (${S.run.set}) on an earlier result\n\n\`\`\`json\n${JSON.stringify({ format: 'lego-set-learn edits 1', set: S.run.set, earlier: old })}\n\`\`\``;
+    try { await navigator.clipboard.writeText(text); b.textContent = 'Copied'; } catch { const t = h('textarea'); t.value = text; d.append(t); t.select(); } })));
   if (!d.open) d.showModal();
 }
 

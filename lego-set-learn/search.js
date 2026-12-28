@@ -102,7 +102,7 @@ export class Search {
     // the left face is drawn darker than the right one
     const sh1 = (1 - .905) / (A[0] - A[2]), up = [A[1], A[4], A[7]];
     this.call('palette', pal, lite, new Float64Array([...up, .905 + sh1 * A[0], sh1, .965]));
-    this.index = {}; this.sym = [];
+    this.index = {}; this.sym = []; this.con = parts.map(p => p.con.map(c => ({ type: types.get(c.slice(0, 3).join('|')), stud: c[0] === 'stud' || c[0] === 'hole', p: c.slice(4, 7), a: c.slice(7, 10) }))); this.mates = (a, b) => mate[a * n + b];
     parts.forEach((p, id) => {
       const N = p.tri[1] / 3, v = new Int16Array(body, p.tri[0], p.tri[1] * 6), b = new Int8Array(body, p.tri[0], p.tri[1] * 12), tri = new Float64Array(9 * N), nrm = new Float64Array(3 * N), col = new Int32Array(N), side = new Uint8Array(N); let k = 0;
       for (let i = 0; i < N; i++) {
@@ -187,31 +187,58 @@ export class Search {
       todo.forEach(i => units.push([{ ...brick(i), pose: want.get(i) }]));
       const nBase = [...base].map(([i, pose]) => ({ ...brick(i), pose })); let view = await this.see(run, s, picture), left = step.left;
       if (view && nBase.length) {
-        view = this.findView(view, nBase);
+        view = this.lookFrom(view, nBase, want);
         if (units.length) {
+          // What was recorded stands unless there is a reason to change it: a brick is in the way, what held it is gone, or the picture clearly speaks for another place.
+          const stay = this.standing(nBase, units, want), lost = units.filter(u => !stay.includes(u)), full = [...nBase, ...stay.flat()],
+            gain = [...F.values()].some(f => f.at === s || f.add === s) ? .02 : .002;      // how much more of the picture another place must explain; more at the corrected step, which has just been looked at
+          let build = lost.length ? this.sort(lost, this.place(view, full, lost).added) : new Map();
+          const all = m => [...nBase, ...units.flatMap(u => m.get(u) ?? u)], u = m => this.unexplained(view, all(m)); let best = u(build);
           let ahead = null; const nx = run.steps[s + 1];      // the next picture often shows better where a brick went, but it must not make this one fit worse
-          if (nx?.view && !nx.view.arrows && !view.arrows && !!nx.main === !!step.main && nx.parts.some(([i]) => base.has(i))) { ahead = await this.see(run, s + 1, picture); if (ahead) { ahead = this.findView(ahead, nBase, false); ahead = ahead.fit < Math.min(.42, view.fit + .06) ? { ...ahead, weight: .7 } : null; } }
-          let r = this.place(view, nBase, units, ahead);
-          for (let k = 0; k < 2 && !view.arrows; k++) {      // line the finished step up with its picture and place once more
-            const w = this.findView(view, [...nBase, ...r.added], false); if (w.s === view.s && Math.abs(w.ox - view.ox) < .3 && Math.abs(w.oy - view.oy) < .3) break;
-            const before = this.unexplained(view, [...nBase, ...r.added]), q = this.place(w, nBase, units, ahead); if (q.left > r.left || this.unexplained(w, [...nBase, ...q.added]) > before) break;
-            view = w; r = q;
+          if (nx?.view && !nx.view.arrows && !view.arrows && !!nx.main === !!step.main && nx.parts.some(([i]) => base.has(i))) { ahead = await this.see(run, s + 1, picture); if (ahead) { ahead = this.lookFrom(ahead, nBase, want, false); ahead = ahead.fit < Math.min(.42, view.fit + .06) ? { ...ahead, weight: .7 } : null; } }
+          for (const a of view.arrows ? [] : ahead ? [ahead, null] : [null]) {      // bricks that hover over an arrow cannot be compared like this
+            const other = this.sort(units, this.place(view, nBase, units, a).added), differ = units.filter(x => other.has(x) && !(build.get(x) ?? x).every((b, m) => this.alike(b, other.get(x)[m].pose)));
+            if (!differ.length) continue;
+            const e = u(other); if (e < best - gain * differ.length) { build = other; best = e; continue; }
+            for (const x of differ) { const trial = new Map(build).set(x, other.get(x)); if (all(trial).some((b, q, l) => l.length && other.get(x).includes(b) && this.blocked(b, l.filter(c => !other.get(x).includes(c))))) continue; const e = u(trial); if (e < best - gain) { build = trial; best = e; } }
           }
-          if (ahead) { const q = this.place(view, nBase, units), u = a => this.unexplained(view, [...nBase, ...a.added]); if (q.left <= r.left && u(r) > u(q) + .006) r = q; }
-          const spare = units.map(u => u); let A = [...nBase], loose = nBase.map(() => false);
-          for (let k = 0; k < r.added.length;) {          // which unit is this?
-            const j = spare.findIndex(u => u.every((b, m) => r.added[k + m] && r.added[k + m].part === b.part && r.added[k + m].color === b.color)); if (j < 0) { k++; continue; }
-            const c = spare.map((u, q) => q).filter(q => spare[q].length === spare[j].length && spare[q].every((b, m) => b.part === spare[j][m].part && b.color === spare[j][m].color)), at = r.added[k].pose, q = c.find(q => this.alike(spare[q][0], at)) ?? j, u = spare.splice(q, 1)[0];
-            u.forEach((b, m) => { A.push({ ...b, pose: r.added[k + m].pose }); loose.push(u.length === 1); }); k += u.length;
-          }
-          A = this.polish(view, A, loose); base.clear(); A.forEach(b => base.set(b.i, b.pose));
+          const done = all(build), loose = done.map(b => build.size > 0 && [...build].some(([x, l]) => l.length === 1 && l[0] === b));
+          const A = this.polish(view, done, loose); base.clear(); A.forEach(b => base.set(b.i, b.pose));
         }
-        left = this.unexplained(view, [...base].map(([i, pose]) => ({ ...brick(i), pose })));
+        left = view.arrows ? null : this.unexplained(view, [...base].map(([i, pose]) => ({ ...brick(i), pose })));
       } else for (const u of units) for (const b of u) base.set(b.i, b.pose);
       for (const [i, p] of base) { const b = want.get(i); if (!b || !this.alike({ ...brick(i), pose: b }, p)) moved.push(i); }
       cur = base; prev = step;
       yield { index: s, parts: [...cur], main: main ? [...main] : null, left, px: view ? this.pixels(view, [...cur].map(([i, pose]) => ({ ...brick(i), pose }))) : [], recorded: step.left, moved, view, ms: now() - t0 };
     }
+  }
+  // The recorded viewpoint belongs to the recorded build, so it holds as long as the bricks are where they were. Otherwise it is lined up again,
+  // and only a clearly better match may take it far away: a few bricks can look like many things.
+  lookFrom(v, A, want, search = true) {
+    if (v.arrows) return { ...v, fit: 1 };
+    const rec = { ...v, fit: this.fitness({ ...v, arrows: false }, A) }; if (A.every(b => want.has(b.i) && this.alike({ ...b, pose: want.get(b.i) }, b.pose))) return rec;
+    const w = this.findView(v, A, search && A.length > 8), far = w.turned || Math.hypot(w.ox - v.ox, w.oy - v.oy) > 6; return w.fit < rec.fit - (far ? .06 : 0) && !(far && A.length <= 8) ? w : rec;
+  }
+  // Which of the bricks that place() added belongs to which unit. Returns unit -> its bricks at their new poses.
+  sort(units, added) {
+    const spare = [...units], out = new Map();
+    for (let k = 0; k < added.length;) {
+      const is = u => u.every((b, m) => added[k + m] && added[k + m].part === b.part && added[k + m].color === b.color), c = spare.filter(is); if (!c.length) { k++; continue; }
+      const u = c.find(u => this.alike(u[0], added[k].pose)) ?? c[0], at = k; spare.splice(spare.indexOf(u), 1); out.set(u, u.map((b, m) => ({ ...b, pose: added[at + m].pose }))); k += u.length;
+    } return out;
+  }
+  blocked(b, others) { return others.length > 0 && this.call('clash', ...this.list(others), b.part, new Float64Array(toCore(b.pose)), .05, { out: Uint8Array, n: others.length })[0] > 0; }
+  // Does one of these bricks hold the other?
+  holds(a, b) {
+    const pts = x => { const m = x.pose, turn = v => [0, 1, 2].map(r => m[4 * r] * v[0] + m[4 * r + 1] * v[1] + m[4 * r + 2] * v[2]); return this.con[x.part].map(c => ({ ...c, a: turn(c.a), p: turn(c.p).map((v, r) => v + m[4 * r + 3]) })); }, B = pts(b);
+    return pts(a).some(p => B.some(q => { if (!this.mates(p.type, q.type)) return false; const d = p.p.map((v, r) => v - q.p[r]), dot = p.a[0] * q.a[0] + p.a[1] * q.a[1] + p.a[2] * q.a[2], len = Math.hypot(...d); if (p.stud) return len < 3 && dot > .95; const along = d[0] * q.a[0] + d[1] * q.a[1] + d[2] * q.a[2]; return Math.abs(dot) > .9 ? Math.sqrt(Math.max(len * len - along * along, 0)) < 3 && Math.abs(along) < 30 : len < 3; }));
+  }
+  // The units that can stay where they were recorded, given the build as it is now.
+  standing(A, units, want) {
+    const there = b => want.has(b.i) && this.alike({ ...b, pose: want.get(b.i) }, b.pose), changed = A.filter(b => !there(b)); if (!changed.length) return [...units];
+    const was = A.filter(b => want.has(b.i)).map(b => ({ ...b, pose: want.get(b.i) })), ok = units.filter(u => !u.some(b => this.blocked(b, changed)));
+    const reach = (from, list) => { const got = new Set(); let front = from; while (front.length) { const next = list.filter(u => !got.has(u) && u.some(b => front.some(a => this.holds(a, b)))); next.forEach(u => got.add(u)); front = next.flat(); } return got; };
+    const before = reach(was, units), now = reach(A, ok); return ok.filter(u => now.has(u) || !before.has(u));
   }
   alike(b, pose) { return (this.sym[b.part] ?? [ID]).some(y => same(mul(b.pose, y), pose)); }
 }

@@ -181,7 +181,10 @@ export class Search {
         const h = sec.find(b => F.get(b.i)?.at === s && held(b.i));      // one brick put right while its section is attached: the whole section goes with it
         if (h) { const T = mul(held(h.i), inverse(h.pose)); byHand = sec.map(b => [b.i, b === h ? held(b.i) : mul(T, b.pose)]); } else if (sec.length) units.push(sec); }
       const old = attach ? wasMain : start ? new Map() : was; let extra = F.size ? [...F].filter(([i, f]) => f.add === s && f.pose) : [];
-      for (const [i, p] of cur) { if (!want.has(i) && !held(i)) continue; const a = old.get(i), b = want.get(i); const f = F.get(i); base.set(i, f?.pose && f.at === s ? f.pose : !held(i) && a && b && !same(a, b) && same(a, p) ? b : p); }      // an early brick that the solver moved at this step moves again
+      // A placed brick stays put. Only bricks that moved together in the recorded run, as a small build that swings or joins, move again.
+      const turns = new Map(); for (const i of cur.keys()) { const a = old.get(i), b = want.get(i); if (a && b && a.some((v, n) => Math.abs(v - b[n]) > (n % 4 === 3 ? 3 : .05))) turns.set(i, mul(b, inverse(a))); }
+      const together = i => { return turns.has(i) && [...turns].some(([j, T]) => j !== i && mul(T, old.get(i)).every((v, n) => Math.abs(v - want.get(i)[n]) < (n % 4 === 3 ? 5 : .15))); };
+      for (const [i, p] of cur) { if (!want.has(i) && !held(i)) continue; const f = F.get(i), a = old.get(i); base.set(i, f?.pose && f.at === s ? f.pose : together(i) && [3, 7, 11].every(n => Math.abs(a[n] - p[n]) < 60) ? same(a, p) ? want.get(i) : mul(turns.get(i), p) : p); }      // corrected bricks swing along
       for (const [i, p] of byHand) base.set(i, p);
       const inUnit = new Set(units.flat().map(b => b.i)), fresh = [...want.keys()].filter(i => !cur.has(i) && !base.has(i) && !inUnit.has(i) && F.get(i)?.pose !== null);
       const pinned = new Set(); for (const i of fresh) { const p = held(i); if (p) { base.set(i, p); pinned.add(i); } } for (const [i, f] of extra) base.set(i, f.pose);

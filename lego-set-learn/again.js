@@ -1,8 +1,8 @@
 // Keeps the steps that were solved again after corrections, and knows which ones still need it.
 // The recorded run is never changed: corrections always refer to it, and a step solved again only replaces what is shown.
-import { plan, another } from './search.js?v=17';
-import { saved, save } from './book.js?v=17';
-const FORM = 6;      // raise when kept results no longer fit the code
+import { plan, another } from './search.js?v=18';
+import { saved, save } from './book.js?v=18';
+const FORM = 7;      // raise when kept results no longer fit the code
 
 export class Again {
   // picture(view) gives the step's picture, or throws; changed(index | null) is called after every step and change of state
@@ -30,7 +30,7 @@ export class Again {
   start() {
     const from = this.first(); this.running = false; this.now = null; if (from < 0) { this.finish(); return; }
     if (!this.worker) {
-      this.worker = new Worker(new URL('./again-worker.js?v=17', import.meta.url), { type: 'module' }); this.worker.onmessage = e => this.hear(e.data);
+      this.worker = new Worker(new URL('./again-worker.js?v=18', import.meta.url), { type: 'module' }); this.worker.onmessage = e => this.hear(e.data);
       this.worker.onerror = e => { e.preventDefault?.(); this.fail(e.message || 'this browser could not start it'); };
       const { run, parts, body } = this.set; this.worker.postMessage({ load: { run, parts, body } });
     }

@@ -7,6 +7,13 @@
   "booklet": "https://www.lego.com/cdn/product-assets/product.bi.core.pdf/6327708.pdf"
  },
  {
+  "set": "70841",
+  "title": "Benny's Space Squad",
+  "steps": 23,
+  "sha256": "e94c8889f7e46ff5c5927cc47e7f1f47d3c945e312ce37908c6721c065227f75",
+  "booklet": "https://www.lego.com/cdn/product-assets/product.bi.core.pdf/6271308.pdf"
+ },
+ {
   "set": "41590",
   "title": "Iron Man",
   "steps": 26,

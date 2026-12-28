@@ -118,6 +118,7 @@ static Sprite sprite(const Part& p, int own, const float* A, const float* e = 0)
       int yy = y + DY[k], xx = x + DX[k]; if (yy < 0 || xx < 0 || yy >= s.H || xx >= s.W) continue;
       int j = yy * w + xx; if (cc[j] < 0) { edge++; continue; }
       const float* b = nn + 3 * j; float d = fabs_(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]);
+      if (cc[j] != cc[i] && sd[j] == sd[i] && d > .98f && fabs_(s.z[i] - s.z[j]) < 3) continue;      // the border of a print is not a line
       if (cc[j] != cc[i] || sd[j] != sd[i]) edge += 9; else if (d < .75f || fabs_(s.z[i] - s.z[j]) > 6) edge++;
     }
     int c = cc[i] < 1200 ? cc[i] : 0; float* o = s.rgb + 3 * i; bool L = lite[c];

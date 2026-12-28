@@ -1,8 +1,8 @@
-import { loadSet, mul, inverse, near } from './data.js?v=10';
-import { Renderer } from './render.js?v=10';
-import { Solver, LENS } from './solver.js?v=10';
-import { Again } from './again.js?v=10';
-import { Book, saved, save, sha256 } from './book.js?v=10';
+import { loadSet, mul, inverse, near } from './data.js?v=11';
+import { Renderer } from './render.js?v=11';
+import { Solver, LENS } from './solver.js?v=11';
+import { Again } from './again.js?v=11';
+import { Book, saved, save, sha256 } from './book.js?v=11';
 
 const $ = id => document.getElementById(id);
 function h(tag, props = {}, ...kids) {

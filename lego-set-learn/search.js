@@ -199,8 +199,10 @@ export class Search {
           for (const a of view.arrows ? [] : ahead ? [ahead, null] : [null]) {      // bricks that hover over an arrow cannot be compared like this
             const other = this.sort(units, this.place(view, nBase, units, a).added), differ = units.filter(x => other.has(x) && !(build.get(x) ?? x).every((b, m) => this.alike(b, other.get(x)[m].pose)));
             if (!differ.length) continue;
-            const e = u(other); if (e < best - gain * differ.length) { build = other; best = e; continue; }
-            for (const x of differ) { const trial = new Map(build).set(x, other.get(x)); if (all(trial).some((b, q, l) => l.length && other.get(x).includes(b) && this.blocked(b, l.filter(c => !other.get(x).includes(c))))) continue; const e = u(trial); if (e < best - gain) { build = trial; best = e; } }
+            // A brick that would only turn where it sits needs a clearer reason: the pictures show too little of a print to tell its front from its back.
+            const need = x => (build.get(x) ?? x).every((b, m) => [3, 7, 11].every(j => Math.abs(b.pose[j] - other.get(x)[m].pose[j]) < 1)) ? .02 : gain;
+            const e = u(other); if (e < best - differ.reduce((n, x) => n + need(x), 0)) { build = other; best = e; continue; }
+            for (const x of differ) { const trial = new Map(build).set(x, other.get(x)); if (all(trial).some((b, q, l) => l.length && other.get(x).includes(b) && this.blocked(b, l.filter(c => !other.get(x).includes(c))))) continue; const e = u(trial); if (e < best - need(x)) { build = trial; best = e; } }
           }
           const done = all(build), loose = done.map(b => build.size > 0 && [...build].some(([x, l]) => l.length === 1 && l[0] === b));
           const A = this.polish(view, done, loose); base.clear(); A.forEach(b => base.set(b.i, b.pose));
